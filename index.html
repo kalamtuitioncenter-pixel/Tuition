@@ -925,6 +925,12 @@ html.lite .card,html.lite .stat,html.lite .vz-card{animation:none!important}
 <!-- ═══════════════ DASHBOARD ═══════════════ -->
 <div class="page active" id="pg-dashboard">
 
+  <!-- 💾 Save All — one click saves attendance, staff attendance & marks -->
+  <div id="save-all-bar" style="display:none;position:sticky;top:0;z-index:50;margin-bottom:10px;background:#fffbeb;border:1.5px solid #f59e0b;border-radius:10px;padding:9px 12px;align-items:center;gap:10px;flex-wrap:wrap">
+    <div style="flex:1;min-width:150px;font-size:12px;font-weight:700;color:#92400e">⚠️ Unsaved: <span id="save-all-what"></span></div>
+    <button class="btn btn-p" id="save-all-btn" onclick="saveAllPending()" style="padding:8px 18px;font-weight:700">💾 Save All</button>
+  </div>
+
   <!-- Monthly Reset Banner (Day 1 of month) -->
   <div id="dash-backup-warn" style="display:none;margin-bottom:10px"></div>
   <div id="dash-monthly-reset-banner" style="display:none;margin-bottom:10px;border-radius:10px;padding:10px 14px;background:linear-gradient(135deg,#1e3a8a,#1a56db);color:#fff">
@@ -3332,7 +3338,7 @@ function recordMissedSubjects(studentId, status, date, dayOrderNum, batchName) {
   });
 
   window.__ERP_MISSED_CACHE__[studentId] = data;
-  try { erpSet(key, JSON.stringify(data)); } catch(e) {}
+  try { erpSetLazy(key, function(){ return JSON.stringify(data); }); } catch(e) {}
   if (typeof _erpIDBPut === 'function') {
     _erpIDBPut('missed:' + studentId, {version:1, savedAt:Date.now(), data:data}).catch(function(e){
       console.warn('[ERP] Missed-subject IDB save failed:', e);
@@ -4711,7 +4717,7 @@ function rsAddTest(id) {
   const data = _rsLoadAll();
   if (!data[id]) return;
   data[id].tests = data[id].tests || [];
-  data[id].tests.push({ name, date: dateV || new Date().toISOString().slice(0, 10), marks: Number(marksRaw), max: Number(maxRaw) || 100 });
+  data[id].tests.push({ name, date: dateV || _todayISO(), marks: Number(marksRaw), max: Number(maxRaw) || 100 });
   data[id].tests.sort((a, b) => new Date(a.date) - new Date(b.date));
   _rsSaveAll(data);
   renderRisingStarPage();
@@ -5108,21 +5114,21 @@ const MODALS = {
     // actual intent of this dropdown is "who still needs THIS month's fee
     // entered" — so only check this month's monthly fee record.
     const curMonth = _feeMonthLabel();
-    const list = students.filter(s => {
-      if (s.status !== 'active') return false;
-      const thisMonthFee = fees.find(f =>
-        (f.studentId === s.id || f.student === s.name) &&
+    // ALL active students are listed (so nobody is "missing" where fees are taken).
+    // Students already fully paid for this month are marked and moved to the end.
+    const _act = students.filter(s => s && s.status === 'active');
+    const _paidSet = new Set(_act.filter(s => {
+      const f = fees.find(f => f && (f.studentId ? f.studentId === s.id : f.student === s.name) &&
         f.month === curMonth && f.type === 'monthly' && !f._deleted);
-      // Hide only if this month's monthly fee already exists and is fully paid
-      return !(thisMonthFee && thisMonthFee.status === 'paid');
-    });
-    const display = list.length > 0 ? list : students.filter(s => s.status === 'active');
-    const info = list.length < students.filter(s=>s.status==='active').length
-      ? `<div style="font-size:11px;color:#16a34a;background:#dcfce7;padding:5px 10px;border-radius:6px;margin-bottom:8px;border:.5px solid #bbf7d0">✅ ${students.filter(s=>s.status==='active').length - list.length} fully-paid student(s) hidden</div>`
+      return !!(f && f.status === 'paid');
+    }).map(s => s.id));
+    const display = _act.filter(s => !_paidSet.has(s.id)).concat(_act.filter(s => _paidSet.has(s.id)));
+    const info = _paidSet.size
+      ? `<div style="font-size:11px;color:#16a34a;background:#dcfce7;padding:5px 10px;border-radius:6px;margin-bottom:8px;border:.5px solid #bbf7d0">✅ ${_paidSet.size} student(s) already paid this month — shown at the end of the list</div>`
       : '';
     return `<div class="modal-title">${t('newFee')}</div>
     ${info}
-    <div class="fg"><label class="fl">Student</label><select class="fi" id="m-fee-st" onchange="onFeeStudentChange()">${display.map(s=>`<option value="${s.id}" data-admit="${s.admDate||s.admitDate||''}">${s.name} (Gr.${s.grade==='KG'?'KG':s.grade})</option>`).join('')}</select></div>
+    <div class="fg"><label class="fl">Student</label><select class="fi" id="m-fee-st" onchange="onFeeStudentChange()">${display.map(s=>`<option value="${s.id}" data-admit="${s.admDate||s.admitDate||''}">${s.name} (Gr.${s.grade==='KG'?'KG':s.grade})${_paidSet.has(s.id)?' — ✅ paid this month':''}</option>`).join('')}</select></div>
     <!-- After-15-days duration selector -->
     <div id="m-fee-duration-row" style="display:none;background:#fef9c3;border:.5px solid #fde68a;border-radius:8px;padding:9px 12px;margin-bottom:8px">
       <div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:6px">&#x23F0; Admitted after 15th &#8212; Select Fee Duration</div>
@@ -5434,7 +5440,7 @@ function showModal(type) {
   const root = document.getElementById('modal-root');
   if (!MODALS[type]) return;
   root.innerHTML = `<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">${MODALS[type]()}</div></div>`;
-  if (type==='marksWA') renderMarksWAEntry();
+  if (type==='marksWA' && typeof renderMarksWAEntry === 'function') renderMarksWAEntry();
   if (type==='addStudent') autoFillAdmNo();
   if (type==='addExam') setTimeout(() => updateExamBatchDropdown('m-exbatch'), 30);
 }
@@ -6112,9 +6118,9 @@ function _saveAttSession(date, batchId, session, dataOverride) {
 
   // Fast Web Storage copy (when available).
   try {
-    erpSet(sk, JSON.stringify(out));
+    erpSetLazy(sk, JSON.stringify(out));
     const idx = JSON.parse(erpGet('_erp_att_index') || '[]');
-    if (!idx.includes(sk)) { idx.push(sk); erpSet('_erp_att_index', JSON.stringify(idx)); }
+    if (!idx.includes(sk)) { idx.push(sk); erpSetLazy('_erp_att_index', JSON.stringify(idx)); }
   } catch(e) {}
 
   // Durable WebIntoApp fallback: IndexedDB.
@@ -6129,7 +6135,19 @@ function _saveAttSession(date, batchId, session, dataOverride) {
     }).catch(function(){});
   }
 
-  if (typeof _attScanCache !== 'undefined') delete _attScanCache[date.slice(0,7)];
+  // PERF: update the month scan cache in place instead of throwing it away
+  // (throwing it away forced a full re-parse of every class record after each save)
+  try {
+    var _m = date.slice(0,7);
+    if (typeof _attScanCache !== 'undefined' && _attScanCache[_m]) {
+      var _rows = _attScanCache[_m], _bid = batchId || 'all', _ix = -1;
+      for (var _i = 0; _i < _rows.length; _i++) {
+        if (_rows[_i].datePart === date && _rows[_i].batchId === _bid && _rows[_i].session === session) { _ix = _i; break; }
+      }
+      var _row = { datePart: date, batchId: _bid, session: session, rec: out };
+      if (_ix >= 0) _rows[_ix] = _row; else _rows.push(_row);
+    }
+  } catch(e) { try { delete _attScanCache[date.slice(0,7)]; } catch(e2) {} }
 }
 
 /* Write every unsaved attendance entry to storage in one pass.
@@ -6870,7 +6888,7 @@ function saveAttendance() {
   if (dayNum) {
     try { erpRemove('_erp_pending_dayorder_' + batchId + '_' + session); } catch(e) {}
     try { erpRemove('_erp_pending_dayorder_' + batchId); } catch(e) {}
-    try { erpSet('_erp_last_working_dayorder_' + batchId + '_' + session, dayNum); } catch(e) {}
+    try { erpSetLazy('_erp_last_working_dayorder_' + batchId + '_' + session, dayNum); } catch(e) {}
   }
 
   // ── Record missed subjects for absent students (Day Order integration) ──
@@ -6879,7 +6897,7 @@ function saveAttendance() {
   if (dayNum) {
     window.__ERP_ATT_DAYORDER_CACHE__ = window.__ERP_ATT_DAYORDER_CACHE__ || {};
     window.__ERP_ATT_DAYORDER_CACHE__[date + '_' + batchId] = String(dayNum);
-    try { erpSet('_erp_att_dayorder_' + date + '_' + batchId, String(dayNum)); } catch(e) {}
+    try { erpSetLazy('_erp_att_dayorder_' + date + '_' + batchId, String(dayNum)); } catch(e) {}
     if (typeof _erpIDBPut === 'function') {
       _erpIDBPut('attDayOrder:' + date + ':' + batchId, {version:1, savedAt:Date.now(), dayOrder:String(dayNum)})
         .catch(function(e){ console.warn('[ERP] Attendance day-order IDB save failed:', e); });
@@ -8573,12 +8591,20 @@ function _renderFeesFiltered(tabVal, month) {
   // month/grade filter is inherently about fee records) with a prompt to
   // add their first fee entry, so no active student silently disappears.
   let noFeeStudents = [];
-  if (!month && (tabVal === 'all' || tabVal === 'pending')) {
+  // AUDIT FIX: the month filter defaults to the current month, so this list used to be
+  // hidden almost always. Now also shown for a chosen month: active students with NO record
+  // for that month (fee not set / ₹0 fee / admitted late) are listed with an "Add Fee" prompt.
+  if (tabVal === 'all' || tabVal === 'pending') {
     const covered = new Set();
-    order.forEach(k => covered.add(String(k)));
-    allValid.forEach(f => { if (f.studentId) covered.add(String(f.studentId)); if (f.student) covered.add(String(f.student)); });
+    if (month) {
+      allValid.filter(f => f.month === month).forEach(f => { covered.add(String(f.studentId || f.student)); });
+    } else {
+      order.forEach(k => covered.add(String(k)));
+      allValid.forEach(f => { if (f.studentId) covered.add(String(f.studentId)); if (f.student) covered.add(String(f.student)); });
+    }
     noFeeStudents = students.filter(s => s && s.status === 'active' && s.name
-      && !covered.has(String(s.id)) && !covered.has(String(s.name))
+      && !covered.has(String(s.id)) && !(month ? false : covered.has(String(s.name)))
+      && (month ? !allValid.some(f => f.month === month && !f.studentId && f.student === s.name) : true)
       && (grade === 'all' || String(s.grade||'').trim() === grade));
     if (searchQ) {
       noFeeStudents = noFeeStudents.filter(s =>
@@ -8691,12 +8717,12 @@ function _renderFeesFiltered(tabVal, month) {
             ${gradeTxt ? `<span style="font-size:10px;color:var(--tx3);margin-left:6px">${gradeTxt}</span>` : ''}
           </div>
           <div style="margin-left:auto">
-            <span style="font-size:11px;color:var(--tx3);font-style:italic">No fee record yet</span>
+            <span style="font-size:11px;color:var(--tx3);font-style:italic">${month ? 'No bill for ' + escHtml(month) + ' (fee not set / ₹0)' : 'No fee record yet'}</span>
           </div>
         </div>
       </td>
       <td style="padding:7px 12px;text-align:right">
-        <button onclick="showModal('addFee')" style="background:var(--pr);color:#fff;border:none;padding:4px 10px;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;font-family:inherit">+ Add Fee</button>
+        <button onclick="showModal('addFee');(function(){var e=document.getElementById('m-fee-st');if(e){e.value='${String(s.id).replace(/[^A-Za-z0-9_-]/g,'')}';if(typeof onFeeStudentChange==='function')onFeeStudentChange();}}).call({});" style="background:var(--pr);color:#fff;border:none;padding:4px 10px;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;font-family:inherit">+ Add Fee</button>
       </td>
     </tr>`;
   });
@@ -8827,7 +8853,7 @@ function saveFeeEntry() {
   const stName  = student ? student.name : (stEl?.options[stEl.selectedIndex]?.text || 'Student');
   const bal     = Math.max(0, total - paid);
   const status  = paid >= total ? 'paid' : paid > 0 ? 'partial' : 'pending';
-  const rcpt    = 'RCP-' + Date.now().toString().slice(-6);
+  const rcpt    = _newRcpt('RCP-');
   const month   = _feeMonthLabel();
 
   // Duplicate guard: check if a monthly fee already exists for this student + month
@@ -9042,7 +9068,7 @@ function submitGenerateFees() {
     const existingIdx = fees.findIndex(f => f && f.type !== 'admission' && _feeDupKey(f) === newKey);
 
     const feeRecord = {
-      rcpt      : 'RCP-MF-' + Date.now().toString().slice(-5) + Math.random().toString(36).slice(-2),
+      rcpt      : _newRcpt('RCP-MF-'),
       student   : s.name,
       studentId : s.id,
       month,
@@ -10654,8 +10680,8 @@ function saveMarksToStorage(examIdx) {
   window.__ERP_MARKS_INDEX_CACHE__ = window.__ERP_MARKS_INDEX_CACHE__ || [];
   if (!window.__ERP_MARKS_INDEX_CACHE__.includes(key)) window.__ERP_MARKS_INDEX_CACHE__.push(key);
   try {
-    erpSet(key, JSON.stringify(marksRecord));
-    erpSet('_erp_marks_index', JSON.stringify(window.__ERP_MARKS_INDEX_CACHE__));
+    erpSetLazy(key, JSON.stringify(marksRecord));
+    erpSetLazy('_erp_marks_index', JSON.stringify(window.__ERP_MARKS_INDEX_CACHE__));
   } catch(err) {}
   if (typeof _erpIDBPut === 'function') {
     _erpIDBPut('marks:' + e.id, {version:1, savedAt:Date.now(), key:key, record:marksRecord})
@@ -10664,6 +10690,7 @@ function saveMarksToStorage(examIdx) {
       .catch(function(err){ console.warn('[ERP] Marks index IDB save failed:', err); });
   }
 
+  window.__MARKS_DIRTY__ = false; try { _pendingBadgeUpdate(); } catch(e){}
   const count = Object.keys(marksMap).length;
   showToast('✅ Marks saved for ' + e.name + ' (' + count + ' students)');
   runBackup('change');
@@ -11370,7 +11397,28 @@ function _stuBatchList(st) {
   return l;
 }
 function _vpGrade(g) { const m = String(g || '').match(/\d+/); return m ? m[0] : String(g || '').trim(); }
-function _vpBatchEq(a, b) { const n = x => String(x || '').toLowerCase().replace(/[\u2013\u2014-]/g, '-').replace(/\s+/g, ' ').trim(); return n(a) === n(b); }
+function _vpBatchEq(a, b) {
+  /* Same leniency as Attendance: "Maths – Morning" == "Maths-Morning" == "Maths" (student saved without time).
+     Two DIFFERENT timed batches (Morning vs Evening) never match each other. */
+  const n = x => String(x || '').toLowerCase().replace(/\s*[–—-]\s*/g, ' - ').replace(/\s+/g, ' ').trim();
+  const A = n(a), B = n(b);
+  if (!A || !B) return false;
+  if (A === B) return true;
+  const re = / - (morning|evening|both)$/, ma = A.match(re), mb = B.match(re);
+  if (ma && mb) return false;
+  return (ma ? A.slice(0, ma.index) : A) === (mb ? B.slice(0, mb.index) : B);
+}
+/* Students who ARE in the staff's batch but skipped (class outside the ticked 10/11/12) — shown so nobody silently disappears */
+function _vpSkippedNote(l) {
+  try {
+    const batch = l && l.batch; if (!batch) return '';
+    const gs = ((l.grades && l.grades.length) ? l.grades : VP_GRADES).map(_vpGrade);
+    const sk = students.filter(st => st && st.status === 'active' && _stuBatchList(st).some(c => _vpBatchEq(c, batch)) && gs.indexOf(_vpGrade(st.grade)) === -1);
+    if (!sk.length) return '';
+    return '<div style="font-size:10px;background:#fffbeb;border:.5px solid #f59e0b;color:#92400e;border-radius:6px;padding:4px 8px;margin:4px 0">⚠️ ' + sk.length + ' student(s) in this batch NOT counted — class is not in the ticked 10/11/12: '
+      + sk.slice(0, 8).map(x => escHtml(x.name) + ' (' + escHtml(String(x.grade || 'no class')) + ')').join(', ') + (sk.length > 8 ? ' …' : '') + '</div>';
+  } catch (e) { return ''; }
+}
 function _vpMatch(st, sub, gs, batch) {
   if (!st || st.status !== 'active') return false;
   if (gs.map(_vpGrade).indexOf(_vpGrade(st.grade)) === -1) return false;
@@ -11521,8 +11569,8 @@ function vpRecalc(prefix, noList) {
     const calc = r.querySelector('.vp-calc');
     if (calc) calc.textContent = (subject || batch) ? (c.count + (paidOnly ? ' paid of ' + c.enrolled : '') + ' students = ₹' + c.amount.toLocaleString('en-IN')) : '';
     const lst = r.querySelector('.vp-list');
-    if (lst && !noList) lst.innerHTML = c.students.length ? '<table style="width:100%;border-collapse:collapse"><tr style="color:var(--tx3);text-align:left"><th style="padding:2px 4px">Student</th><th style="padding:2px 4px">Batch fee</th><th style="padding:2px 4px">Collected</th><th style="padding:2px 4px">Staff pay ₹</th></tr>'
-      + c.students.map(x => '<tr style="border-top:.5px solid var(--br);' + (x.counted ? '' : 'opacity:.6') + '"><td style="padding:3px 4px">' + escHtml(x.name) + '</td><td style="padding:3px 4px">₹' + x.fee.toLocaleString('en-IN') + '</td><td style="padding:3px 4px">' + (x.paid ? '✅ ' : '⏳ ') + '₹' + x.collected.toLocaleString('en-IN') + '</td><td style="padding:3px 4px"><input class="fi vp-sp" data-sid="' + escHtml(x.id) + '" type="number" min="0" placeholder="' + (parseFloat(rate) || 0) + '" value="' + (x.manual ? (pays[x.id]) : '') + '" style="width:80px;padding:3px 6px" oninput="vpRecalc(\'' + prefix + '\',true)"></td></tr>').join('') + '</table>' : '';
+    if (lst && !noList) lst.innerHTML = _vpSkippedNote({ batch: batch, grades: grades }) + (c.students.length ? '<table style="width:100%;border-collapse:collapse"><tr style="color:var(--tx3);text-align:left"><th style="padding:2px 4px">Student</th><th style="padding:2px 4px">Batch fee</th><th style="padding:2px 4px">Collected</th><th style="padding:2px 4px">Staff pay ₹</th></tr>'
+      + c.students.map(x => '<tr style="border-top:.5px solid var(--br);' + (x.counted ? '' : 'opacity:.6') + '"><td style="padding:3px 4px">' + escHtml(x.name) + '</td><td style="padding:3px 4px">₹' + x.fee.toLocaleString('en-IN') + '</td><td style="padding:3px 4px">' + (x.paid ? '✅ ' : '⏳ ') + '₹' + x.collected.toLocaleString('en-IN') + '</td><td style="padding:3px 4px"><input class="fi vp-sp" data-sid="' + escHtml(x.id) + '" type="number" min="0" placeholder="' + (parseFloat(rate) || 0) + '" value="' + (x.manual ? (pays[x.id]) : '') + '" style="width:80px;padding:3px 6px" oninput="vpRecalc(\'' + prefix + '\',true)"></td></tr>').join('') + '</table>' : '');
   });
   const t = document.getElementById(prefix + '-vp-total');
   if (t) t.textContent = '₹' + total.toLocaleString('en-IN');
@@ -12081,12 +12129,34 @@ function setStaffAtt(staffId, date, session, val) {
   const worst = [mor,eve].includes('LOP')?'LOP':[mor,eve].includes('A')?'A':[mor,eve].includes('CL')?'CL':[mor,eve].includes('L')?'L':[mor,eve].includes('H')?'H':'';
   if (worst) staffAtt[staffId+'|'+date] = worst;
   else delete staffAtt[staffId+'|'+date];
-  // Auto-save
-  try { erpSet('_erp_staff_att', JSON.stringify(staffAtt)); } catch(e){}
+  // PERF: no storage write per tap — kept in memory, saved by Save button / dashboard Save All
+  window.__STAFF_ATT_DIRTY__ = true;
+  try { _pendingBadgeUpdate(); } catch(e){}
 }
 
+/* Staff default = Present: on Save, every staff slot on the selected date that was
+   left untouched is stored as an explicit 'P'. Only changed ones (A / L / CL / LOP / H) differ. */
+function _staffFillDefaultPresent() {
+  try {
+    var dEl = document.getElementById('sf-att-date');
+    var date = (dEl && dEl.value) || _todayISO();
+    (staffData || []).forEach(function(s){
+      var sess = s.session || 'both';
+      var slots = sess === 'both' ? ['morning','evening'] : [sess === 'evening' ? 'evening' : 'morning'];
+      slots.forEach(function(se){
+        var k = s.id + '|' + date + '|' + se;
+        if (staffAtt[k]) return;
+        if (sess !== 'both' && staffAtt[s.id + '|' + date]) return;   // legacy single-key value
+        staffAtt[k] = 'P';
+      });
+    });
+  } catch(e) { console.warn('[ERP] default-present fill', e); }
+}
 function saveStaffAtt() {
-  try { erpSet('_erp_staff_att', JSON.stringify(staffAtt)); } catch(e){}
+  _staffFillDefaultPresent();
+  try { if (typeof renderStaffAttGrid === 'function') renderStaffAttGrid(); } catch(e) {}
+  try { erpSetLazy('_erp_staff_att', function(){ return JSON.stringify(staffAtt); }); window.__STAFF_ATT_DIRTY__ = false; } catch(e){}
+  try { _pendingBadgeUpdate(); } catch(e){}
   const banner = document.getElementById('sf-att-saved');
   if (banner) { banner.style.display='block'; setTimeout(()=>{banner.style.display='none';},3000); }
   showToast('✅ Staff attendance saved!');
@@ -12245,7 +12315,7 @@ function generatePayroll() {
         + _vp.lines.map(function(l){
             var head = '<div style="font-weight:700;margin-top:3px">' + escHtml((l.subject || '') + (l.batch ? ' [' + l.batch + ']' : '')) + ' — ' + ('default ₹' + l.rate) + ' · ' + l.count + (s.varPaidOnly === false ? '' : '/' + l.enrolled + ' paid') + ' = ₹' + l.amount.toLocaleString('en-IN') + '</div>';
             var rows = l.students.map(function(x){ return '<div style="padding-left:10px;' + (x.counted ? '' : 'opacity:.55;') + '">• ' + escHtml(x.name) + ' · collected ₹' + x.collected.toLocaleString('en-IN') + ' (fee ₹' + x.fee.toLocaleString('en-IN') + ') → staff ₹' + x.pay.toLocaleString('en-IN') + (x.paid ? ' ✅' : ' ⏳ unpaid') + '</div>'; }).join('');
-            return head + rows; }).join('')
+            return head + rows + _vpSkippedNote(l); }).join('')
         + (_vp.arrears && _vp.arrears.length ? '<div style="font-weight:700;margin-top:3px;color:#b45309">Arrears — old-month fees paid this month = ₹' + _vp.arrearsTotal.toLocaleString('en-IN') + '</div>' + _vp.arrears.map(function(x){ return '<div style="padding-left:10px">• ' + escHtml(x.name) + ' — ' + escHtml(x.month) + ' fee (' + escHtml((x.subject || '') + (x.batch ? ' [' + x.batch + ']' : '')) + ') → staff ₹' + x.pay.toLocaleString('en-IN') + '</div>'; }).join('') : '')
         + '</div>';
     }
@@ -12740,7 +12810,7 @@ function exportPayrollCSV() {
    OPS REPORTS — Daily / Weekly / Monthly, combining Teaching Log,
    Fees, Attendance & Commute into one WhatsApp-ready summary
 ═══════════════════════════════════════════════════════ */
-function _opsDateStr(d) { return d.toISOString().slice(0,10); }
+function _opsDateStr(d) { return _localISO(d); }
 
 function buildOpsReport(period) {
   const now = new Date();
@@ -13456,7 +13526,7 @@ function renderDayOrderSummary(dateElId, gridElId, pickerElId, showGrid) {
   if (!grid && !pickerEl) return;
 
   const now       = new Date();
-  const todayStr  = now.toISOString().slice(0,10);
+  const todayStr  = _localISO(now);
   const dayName   = now.toLocaleDateString('en-IN', { weekday: 'long' });
   const dateLabel = now.toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' });
   if (dateEl) dateEl.textContent = dayName + ' · ' + dateLabel;
@@ -14390,6 +14460,7 @@ function getAICtx() {
     return s && filteredIds.has(s.id);
   });
   const paid = filteredFees.filter(f=>f.status==='paid').length;
+  const dateStr = new Date().toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' });   // AUDIT FIX: was undefined
   return {
     students: filtered, date: dateStr, center_phone: CFG.CENTER.phone||'',
     attPct: Math.round(p/tot*100),
@@ -16451,17 +16522,34 @@ function getSnapshot() {
     payrollPayDay:    lsStr('_erp_payroll_payday'),
   };
 }
+/* PERF: 'change' backups are coalesced — many saves in a row produce ONE snapshot,
+   taken a few seconds later when the browser is idle. manual/auto run immediately. */
+var _bkDebounceT = null;
 function runBackup(source) {
+  if (source !== 'change') {
+    if (_bkDebounceT) { clearTimeout(_bkDebounceT); _bkDebounceT = null; }
+    return _runBackupNow(source);
+  }
+  if (_bkDebounceT) clearTimeout(_bkDebounceT);
+  _bkDebounceT = setTimeout(function(){
+    _bkDebounceT = null;
+    var go = function(){ try { _runBackupNow('change'); } catch(e) { console.warn('[ERP] backup failed', e); } };
+    if (window.requestIdleCallback) requestIdleCallback(go, {timeout: 4000}); else go();
+  }, 8000);
+}
+function _runBackupNow(source) {
   const data = getSnapshot();
-  const json = JSON.stringify(data,null,2);
+  const json = JSON.stringify(data);
   const size = (json.length/1024).toFixed(1)+' KB';
   const saved = JSON.parse(erpGet(BK_KEY)||'[]');
+  // Consecutive auto 'change' snapshots replace each other (they were piling up to 10 full copies = ~20 MB writes)
+  if (source === 'change' && saved.length && saved[0].source === 'change') saved.shift();
   saved.unshift({ts:data.timestamp,data:json,source,size});
-  if(saved.length>10) saved.pop();
-  erpSet(BK_KEY,JSON.stringify(saved));
+  while (saved.length > 5) saved.pop();
+  erpSetLazy(BK_KEY,function(){ return JSON.stringify(saved); });
   bkHistory.unshift({ts:data.timestamp,source,size,status:'ok'});
   if(bkHistory.length>20) bkHistory.pop();
-  erpSet(BK_HIST_KEY,JSON.stringify(bkHistory));
+  erpSetLazy(BK_HIST_KEY,function(){ return JSON.stringify(bkHistory); });
   const now = new Date();
   const timeStr = now.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
   setBkStatus('ok','All data backed up','Last: '+timeStr+(source==='auto'?' (auto)':' ('+source+')')+' · '+size);
@@ -17735,6 +17823,7 @@ function closeMontlyResetBanner() {
  *  4. Shows the new-month banner on Dashboard
  */
 function checkAndDoMonthlyReset() {
+  try { if (_fixDuplicateReceipts()) saveFees(); } catch(e) { console.warn('[ERP] receipt repair', e); }
   const now    = new Date();
   const curYM  = _feeMonthYM(now);          // "2026-06"
   const curLbl = _feeMonthLabel(now);        // "Jun 2026"
@@ -17763,9 +17852,9 @@ function checkAndDoMonthlyReset() {
     const carriedForward = oldPending.reduce((sum,f) => sum + (f.balance||0), 0);
     const carriedFromMonths = [...new Set(oldPending.map(f => f.month).filter(Boolean))];
 
-    const already = fees.find(f =>
-      (f.studentId === s.id || f.student === s.name) &&
-      f.month === curLbl && f.type !== 'admission'
+    const already = fees.find(f => f &&
+      (f.studentId ? f.studentId === s.id : f.student === s.name) &&
+      f.month === curLbl && (f.type || 'monthly') === 'monthly'
     );
     if (already) {
       // Rare (a record for the new month already exists) — fold the carry-forward
@@ -17786,7 +17875,7 @@ function checkAndDoMonthlyReset() {
     if (baseAmt <= 0 && carriedForward <= 0) return; // nothing to bill this student
     const total = baseAmt + carriedForward;
     fees.unshift({
-      rcpt      : 'RCP-MF-' + Date.now().toString().slice(-5) + Math.random().toString(36).slice(-3),
+      rcpt      : _newRcpt('RCP-MF-'),
       student   : s.name,
       studentId : s.id,
       month     : curLbl,
@@ -19870,7 +19959,7 @@ function submitAdmission() {
     // Monthly fee record (pending)
     if (monthlyAmt > 0) {
       fees.unshift({
-        rcpt      : 'RCP-MF-' + Date.now().toString().slice(-5) + Math.random().toString(36).slice(-3),
+        rcpt      : _newRcpt('RCP-MF-'),
         student   : name,
         studentId : newStudent.id,
         month     : curMonth,
@@ -19886,7 +19975,7 @@ function submitAdmission() {
     // Admission fee record (pending)
     if (admAmt > 0) {
       fees.unshift({
-        rcpt      : 'RCP-AF-' + Date.now().toString().slice(-5) + Math.random().toString(36).slice(-3),
+        rcpt      : _newRcpt('RCP-AF-'),
         student   : name,
         studentId : newStudent.id,
         month     : 'Admission',
@@ -19902,7 +19991,7 @@ function submitAdmission() {
     // Other courses fee record (pending) — Robotics / NEET / NMMS / Photography etc. picked at admission
     if (otherCoursesFee > 0) {
       fees.unshift({
-        rcpt      : 'RCP-OC-' + Date.now().toString().slice(-5) + Math.random().toString(36).slice(-3),
+        rcpt      : _newRcpt('RCP-OC-'),
         student   : name,
         studentId : newStudent.id,
         month     : curMonth,
@@ -20758,6 +20847,7 @@ function _liveRefresh() {
   }, 60);
 }
 function saveStudents() {
+  try { _stripAngleBrackets(students, ['name','parent','school','address','course','phone','pphone']); } catch(e) {}
   _liveRefresh();
   try { _autoFeesSoon(); } catch(e) {}
   const data = JSON.stringify(students);
@@ -20907,6 +20997,7 @@ function saveFees() {
   try { erpSet(FEES_KEY, JSON.stringify(fees)); } catch(e){}
 }
 function saveStaffData() {
+  try { _stripAngleBrackets(staffData, ['name','desg','subjects']); } catch(e) {}
   try { 
     const data = JSON.stringify(staffData);
     erpSet(STAFF_KEY, data);
@@ -21442,7 +21533,9 @@ function getStudentAttStats(student, year, month) {
   // ── Step 3: Count total classes taught per subject this month (for % calc) ──
   // Scan all att keys for present days, look up subjects via same day-order mechanism
   try {
+    const prefix = '_erp_att_';   // AUDIT FIX: was undefined -> ReferenceError swallowed -> every subject showed 100% missed
     for (const k of erpStorageKeys()) {
+      if (k && (k.indexOf('_erp_att_dayorder_') === 0 || k === '_erp_att_index')) continue;
       if (!k || !k.startsWith(prefix)) continue;
       const datePart = k.slice(prefix.length, prefix.length + 10);
       if (!datePart.startsWith(monthStr)) continue;
@@ -22267,8 +22360,8 @@ function buildCombinedAISection(s, ctx) {
   try {
     if (typeof _rpGetAbsentDatesInRange === 'function') {
       const now2     = new Date();
-      const monStart = new Date(now2.getFullYear(), now2.getMonth(), 1).toISOString().slice(0,10);
-      const monEnd   = new Date(now2.getFullYear(), now2.getMonth()+1, 0).toISOString().slice(0,10);
+      const monStart = _localISO(new Date(now2.getFullYear(), now2.getMonth(), 1));
+      const monEnd   = _localISO(new Date(now2.getFullYear(), now2.getMonth()+1, 0));
       const absences = _rpGetAbsentDatesInRange(s, monStart, monEnd);
       let maxStreak = absences.length > 0 ? 1 : 0, curStreak = 1;
       for (let i = 1; i < absences.length; i++) {
@@ -23262,13 +23355,13 @@ function _tlFilteredLogs() {
   const grade   = (document.getElementById('tl-grade-sel')||{}).value || 'all';
   const batch   = (document.getElementById('tl-batch-sel')||{}).value || 'all';
   const now     = new Date();
-  const todayStr = now.toISOString().slice(0,10);
+  const todayStr = _localISO(now);
   const weekStart = new Date(now); weekStart.setDate(now.getDate() - now.getDay());
   return logs.filter(l => {
     if (grade !== 'all' && l.grade !== grade) return false;
     if (batch !== 'all' && l.batch !== batch) return false;
     if (_tlCurrentTab === 'today') return l.date === todayStr;
-    if (_tlCurrentTab === 'week')  return l.date >= weekStart.toISOString().slice(0,10);
+    if (_tlCurrentTab === 'week')  return l.date >= _localISO(weekStart);
     if (_tlCurrentTab === 'month') return l.date && l.date.slice(0,7) === todayStr.slice(0,7);
     return true;
   }).sort((a,b) => b.date.localeCompare(a.date));
@@ -24025,7 +24118,7 @@ function _tlGetMonthlyTemplate() {
 /* ── Fill daily lesson template for one absent student — groups ALL subjects into one message ── */
 function _tlFillDailyMsg(s, missedLogs) {
   const tmpl = _tlGetDailyTemplate() || (WA_TEMPLATES.teaching_daily?.ta?.[0] || '');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = _todayISO();
   const dateLabel = new Date(today).toLocaleDateString('ta-IN', { weekday: 'long', day: 'numeric', month: 'long' });
 
   // Group logs by session (morning/evening) then list all subjects
@@ -24133,7 +24226,7 @@ function _tlFillMonthlyMsg(student, data, monthLabel) {
    evening subjects, and vice versa. No popup — sends directly. ── */
 function tlSendTodayContentToAbsent() {
   const stArr  = (typeof students !== 'undefined' && Array.isArray(students)) ? students : [];
-  const today  = new Date().toISOString().slice(0, 10);
+  const today  = _todayISO();
   const grade  = (document.getElementById('tl-grade-sel') || {}).value || 'all';
   const batch  = (document.getElementById('tl-batch-sel') || {}).value || 'all';
 
@@ -25127,6 +25220,9 @@ function renderCommuteViz(){
 function _saDay(id,date){
   var v=[staffAtt[id+'|'+date+'|morning'],staffAtt[id+'|'+date+'|evening'],staffAtt[id+'|'+date]].filter(Boolean);
   if(!v.length)return '';
+  var _np=v.filter(function(x){return x!=='P'});   // explicit default-Present must not hide a real A/CL/LOP in the other session
+  if(!_np.length)return 'P';
+  v=_np;
   if(v.some(function(x){return x==='P'||x==='L'}))return 'P';
   if(v.some(function(x){return x==='A'||x==='LOP'||x==='CL'}))return 'A';
   return 'H';
@@ -25769,6 +25865,205 @@ var _medT;function setMedium(id,m){var s=students.find(function(x){return x.id==
  window.saveStudents=saveStudents=function(){pend=true;clearTimeout(t);t=setTimeout(flush,400)};
  window.addEventListener('pagehide',flush);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush()});
  window._flushStudents=flush})();
+
+/* ══════════ SAVE ALL (dashboard) ══════════
+   Attendance / staff attendance / marks are collected in memory while working.
+   This saves everything in one pass, then takes ONE backup. */
+function _pendingBadgeUpdate() {
+  var bar = document.getElementById('save-all-bar'); if (!bar) return;
+  var parts = [];
+  var n = (typeof _attDirtyCount === 'function') ? _attDirtyCount() : 0;
+  if (n > 0) parts.push('Student attendance (' + n + ')');
+  if (window.__STAFF_ATT_DIRTY__) parts.push('Staff attendance');
+  if (window.__MARKS_DIRTY__) parts.push('Marks');
+  bar.style.display = parts.length ? 'flex' : 'none';
+  var w = document.getElementById('save-all-what'); if (w) w.textContent = parts.join(' · ');
+}
+function saveAllPending() {
+  var btn = document.getElementById('save-all-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  setTimeout(function(){
+    var done = [], blocked = false;
+    try {
+      if (typeof _attDirtyCount === 'function' && _attDirtyCount() > 0) {
+        saveAttendance();                       // validates Day Order, flushes all dirty sessions
+        if (_attDirtyCount() > 0) blocked = true; else done.push('Student attendance');
+      }
+    } catch(e) { console.warn('[ERP] save-all attendance', e); blocked = true; }
+    try {
+      if (window.__STAFF_ATT_DIRTY__) { saveStaffAtt(); done.push('Staff attendance'); }
+    } catch(e) { console.warn('[ERP] save-all staff', e); }
+    try {
+      if (window.__MARKS_DIRTY__ && typeof selExam === 'number' && selExam >= 0 && exams[selExam]) {
+        saveMarksToStorage(selExam); done.push('Marks');
+      }
+    } catch(e) { console.warn('[ERP] save-all marks', e); }
+    try { erpFlushLazy(); } catch(e) { console.warn('[ERP] flush', e); }
+    try { _pendingBadgeUpdate(); } catch(e){}
+    if (btn) { btn.disabled = false; btn.textContent = '💾 Save All'; }
+    if (done.length && !blocked) showToast('✅ Saved: ' + done.join(' · '));
+  }, 30);
+}
+(function(){
+  // track marks typing (delegated — no per-keystroke storage writes)
+  document.addEventListener('input', function(ev){
+    var t = ev.target;
+    if (t && t.id && (t.id.indexOf('mk-') === 0 || t.id.indexOf('ab-') === 0)) {
+      window.__MARKS_DIRTY__ = true; _pendingBadgeUpdate();
+    }
+  }, true);
+  document.addEventListener('change', function(ev){
+    var t = ev.target;
+    if (t && t.id && t.id.indexOf('ab-') === 0) { window.__MARKS_DIRTY__ = true; _pendingBadgeUpdate(); }
+  }, true);
+  // refresh badge when student attendance is marked
+  document.addEventListener('click', function(ev){
+    if (ev.target && ev.target.closest && ev.target.closest('.att-btn')) setTimeout(_pendingBadgeUpdate, 0);
+  }, true);
+  window.addEventListener('beforeunload', function(ev){
+    if (window.__STAFF_ATT_DIRTY__ || window.__MARKS_DIRTY__) { ev.preventDefault(); ev.returnValue = ''; }
+  });
+  // flush a pending 'change' backup when the app is hidden/closed
+  document.addEventListener('visibilitychange', function(){
+    if (document.hidden && typeof _bkDebounceT !== 'undefined' && _bkDebounceT) { clearTimeout(_bkDebounceT); _bkDebounceT = null; try { _runBackupNow('change'); } catch(e){} }
+  });
+})();
+
+/* ══════════ LAZY (write-behind) PERSISTENCE ══════════
+   Heavy saves (attendance, missed subjects, staff attendance, marks, backups) are
+   kept in the in-memory cache instantly — the screen never waits for localStorage /
+   IndexedDB. The real disk writes are batched and run when the app is idle
+   (~3 s after the last change), when the app goes to background / closes, or on Save All. */
+(function(){
+  var _lz = {}, _lzIdb = {}, _lzT = null;
+  var _origSet = window.erpSet, _origGet = window.erpGet, _origRemove = window.erpRemove, _origKeys = window.erpStorageKeys;
+  var _origIdbPut = window._erpIDBPut, _origIdbGet = window._erpIDBGet;
+  var LZ_IDB = /^(attendance:|attendanceIndex|missed:|marks:|marksIndex|attDayOrder:)/;
+
+  function _sched(){
+    if (_lzT) clearTimeout(_lzT);
+    _lzT = setTimeout(function(){
+      _lzT = null;
+      if (window.requestIdleCallback) requestIdleCallback(function(){ window.erpFlushLazy(); }, {timeout: 4000});
+      else window.erpFlushLazy();
+    }, 3000);
+  }
+  var _kc = null, _kcT = 0;                       // short-lived key-list memo (listing all keys on every call made Summary take 1.2 s)
+  window.erpSetLazy = function(k, v){            // v = string or function returning string
+    k = String(k); _lz[k] = v; _kc = null; _sched(); return true;
+  };
+  window.erpGet = function(k){
+    k = String(k);
+    if (Object.prototype.hasOwnProperty.call(_lz, k)) {
+      var v = _lz[k];
+      if (typeof v === 'function') { v = String(v()); _lz[k] = v; }
+      return v;
+    }
+    return _origGet(k);
+  };
+  window.erpSet = function(k, v){ delete _lz[String(k)]; _kc = null; return _origSet(k, v); };
+  window.erpRemove = function(k){ delete _lz[String(k)]; _kc = null; return _origRemove(k); };
+  window.addEventListener('erp-persistence-hydrated', function(){ _kc = null; });
+  window.erpStorageKeys = function(){
+    var now = Date.now();
+    if (_kc && now - _kcT < 1500) return _kc.slice();
+    var base = _origKeys(), seen = {}, out = [];
+    base.forEach(function(k){ seen[k] = 1; out.push(k); });
+    Object.keys(_lz).forEach(function(k){ if (!seen[k]) out.push(k); });
+    _kc = out; _kcT = now;
+    return out.slice();
+  };
+  window._erpIDBPut = function(k, v){
+    if (LZ_IDB.test(String(k))) { _lzIdb[k] = v; _sched(); return Promise.resolve(true); }
+    return _origIdbPut(k, v);
+  };
+  window._erpIDBGet = function(k){
+    if (Object.prototype.hasOwnProperty.call(_lzIdb, k)) return Promise.resolve(_lzIdb[k]);
+    return _origIdbGet(k);
+  };
+  window.erpFlushLazy = function(){
+    if (_lzT) { clearTimeout(_lzT); _lzT = null; }
+    Object.keys(_lz).forEach(function(k){
+      var v = _lz[k];
+      try { if (typeof v === 'function') v = String(v()); _origSet(k, v); delete _lz[k]; }
+      catch(e) { console.warn('[ERP] lazy flush failed for', k, e); }
+    });
+    Object.keys(_lzIdb).forEach(function(k){
+      var v = _lzIdb[k]; delete _lzIdb[k];
+      _origIdbPut(k, v).catch(function(e){ console.warn('[ERP] lazy IDB flush failed for', k, e); });
+    });
+  };
+  window.erpLazyPending = function(){ return Object.keys(_lz).length + Object.keys(_lzIdb).length; };
+  // flush the moment the app is hidden / minimised / closed
+  document.addEventListener('visibilitychange', function(){ if (document.hidden) window.erpFlushLazy(); });
+  window.addEventListener('pagehide', function(){ window.erpFlushLazy(); });
+  window.addEventListener('beforeunload', function(){ window.erpFlushLazy(); });
+  window.addEventListener('blur', function(){ _sched(); });
+})();
+
+/* ══════════ AUDIT FIXES: helpers ══════════ */
+function _localISO(d) {   // local YYYY-MM-DD (toISOString() is UTC and shifts the date by a day in India)
+  d = d || new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+var _rcptSeq = 0;
+function _newRcpt(prefix) {   // unique receipt no. (old scheme collided: 78% of monthly bill runs for 350 students)
+  var used = new Set((typeof fees !== 'undefined' ? fees : []).map(function(f){ return f && f.rcpt; }));
+  var r;
+  do {
+    _rcptSeq = (_rcptSeq + 1) % 1296;
+    r = (prefix || 'RCP-') + Date.now().toString(36).toUpperCase().slice(-5) + _rcptSeq.toString(36).toUpperCase().padStart(2,'0') + Math.random().toString(36).slice(2,4).toUpperCase();
+  } while (used.has(r));
+  return r;
+}
+function _fixDuplicateReceipts() {   // old data: same receipt no. on two records made Collect/Edit/Delete hit the wrong one
+  var seen = new Set(), changed = false;
+  (fees || []).forEach(function(f){
+    if (!f || !f.rcpt) return;
+    if (seen.has(f.rcpt)) {
+      var base = f.rcpt, n = 2, nr;
+      do { nr = base + '-' + n++; } while (seen.has(nr) || fees.some(function(x){ return x && x.rcpt === nr; }));
+      f.rcpt = nr; changed = true;
+    }
+    seen.add(f.rcpt);
+  });
+  if (changed) console.warn('[ERP] duplicate receipt numbers repaired');
+  return changed;
+}
+function _stripAngleBrackets(list, fields) {   // names are rendered into HTML in many places — never allow tags
+  (list || []).forEach(function(r){
+    if (!r) return;
+    fields.forEach(function(k){ if (typeof r[k] === 'string' && /[<>]/.test(r[k])) r[k] = r[k].replace(/[<>]/g, ''); });
+  });
+}
+function _rpGetAbsentDatesInRange(student, startISO, endISO) {   // was called but never defined -> absence-streak alert never worked
+  var out = [], seen = {};
+  try {
+    var a = new Date(startISO + 'T00:00:00'), b = new Date(endISO + 'T00:00:00');
+    for (var d = new Date(a.getFullYear(), a.getMonth(), 1); d <= b; d = new Date(d.getFullYear(), d.getMonth()+1, 1)) {
+      _getAttScanForMonth(d.getFullYear(), d.getMonth()).forEach(function(row){
+        if (row.datePart < startISO || row.datePart > endISO) return;
+        var hit = Object.keys(row.rec || {}).some(function(k){ return k.indexOf(student.id + '|') === 0 && row.rec[k] === 'A'; });
+        if (hit && !seen[row.datePart]) { seen[row.datePart] = 1; out.push({ date: row.datePart }); }
+      });
+    }
+  } catch(e) { console.warn('[ERP] absent dates', e); }
+  return out.sort(function(x, y){ return x.date < y.date ? -1 : 1; });
+}
+function renderWAQueueList(queue) {   // AI monthly-report queue renderer (was missing -> error right after reports were built)
+  var q = queue || waQueue || [], listEl = document.getElementById('wa-queue-list');
+  q.forEach(function(it){ if (it && it.msg === undefined && it.message !== undefined) it.msg = it.message; });
+  if (!listEl) return;
+  if (!q.length) { listEl.innerHTML = '<div style="color:var(--tx3);text-align:center;padding:20px;font-size:12px">Queue is empty</div>'; return; }
+  listEl.innerHTML = q.map(function(item, i){
+    var st = item.student || {}, phone = String(item._editedPhone !== undefined ? item._editedPhone : (item.phone || st.phone || st.pphone || '')), ok = phone.replace(/\D/g,'').length >= 10;
+    return '<div class="wa-queue-item" style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:.5px solid var(--br)">'
+      + '<div class="av" style="background:' + escHtml(st.color || '#185FA5') + ';width:30px;height:30px;font-size:12px;flex-shrink:0">' + escHtml((st.name || '?')[0]) + '</div>'
+      + '<div style="flex:1;min-width:0"><div style="font-weight:600;font-size:12px;color:var(--tx)">' + escHtml(st.name || '') + '</div>'
+      + '<div style="font-size:11px;color:' + (ok ? 'var(--tx2)' : '#dc2626') + '">' + escHtml(phone || 'no phone') + (item.status === 'sent' ? ' · ✅ sent' : '') + '</div></div>'
+      + '<button class="btn btn-wa btn-sm" style="flex-shrink:0" onclick="sendSingleWA(' + i + ')">📱 Send</button></div>';
+  }).join('');
+}
 </script>
 
 <div id="xt-bg" onclick="if(event.target===this)xtClose()"><div id="xt-box">

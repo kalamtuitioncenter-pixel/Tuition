@@ -6091,6 +6091,11 @@ function _loadAttSession(date, batchId, session) {
   if (typeof _erpIDBGet === 'function') {
     _erpIDBGet('attendance:' + sk).then(function(payload) {
       if (!payload || !payload.data || typeof payload.data !== 'object') return;
+      /* LOOP FIX: renderAttList -> _loadAttSession -> this callback -> renderAttList -> ... ran forever
+         (200+ full re-renders per second after every attendance save = the "app gets slow after some use").
+         Only act when IndexedDB holds something DIFFERENT from what is already in memory. */
+      const _prev = cache[sk];
+      try { if (_prev && typeof _prev === 'object' && JSON.stringify(_prev) === JSON.stringify(payload.data)) return; } catch(e) {}
       cache[sk] = payload.data;
       const curDate = document.getElementById('att-date')?.value || '';
       const curBatch = document.getElementById('att-batch')?.value || '';
@@ -8630,7 +8635,9 @@ function _renderFeesFiltered(tabVal, month) {
   }
 
   let html = '';
+  let _shown = 0, _hid = 0; const _LIM = window.__feeLimit || 150;   // PERF (scale): draw students in pages
   order.forEach(key => {
+    if (_shown >= _LIM) { _hid++; return; } _shown++;
     const recs   = groups[key];
     const sName  = recs[0].student;
     const student= students.find(s => s.id === recs[0].studentId || s.name === sName);
@@ -8708,6 +8715,7 @@ function _renderFeesFiltered(tabVal, month) {
   });
 
   noFeeStudents.forEach(s => {
+    if (_shown >= _LIM) { _hid++; return; } _shown++;
     const av = s.color || '#6366f1';
     const gradeTxt = s.grade === 'KG' ? 'KG' : (s.grade === 'COURSE' ? '🎨 Course' : (s.grade ? 'Gr.'+s.grade : ''));
     html += `<tr style="background:var(--bg);border-top:2px solid var(--br)">
@@ -8729,11 +8737,13 @@ function _renderFeesFiltered(tabVal, month) {
     </tr>`;
   });
 
+  if (_hid > 0) html += '<tr><td colspan="6" style="text-align:center;padding:14px"><button class="btn" onclick="window.__feeLimit=(window.__feeLimit||150)+300;_renderFeesFiltered(' + JSON.stringify(tabVal).replace(/"/g,'&quot;') + ',' + JSON.stringify(month||'').replace(/"/g,'&quot;') + ')">Show more (' + _hid + ' more students)</button></td></tr>';
   document.getElementById('fee-body').innerHTML = html;
 }
 
 /* Wrapper so existing calls to renderFees() still work */
 function renderFees(data) {
+  window.__feeLimit = 0;
   // If called with specific filtered data (e.g. from old code), render directly
   // Otherwise re-apply month + tab filter
   if (data && data !== fees) {
@@ -8751,6 +8761,7 @@ function renderFees(data) {
 }
 
 function setFeeTab(v, btn) {
+  window.__feeLimit = 0;
   document.querySelectorAll('#fee-tabs .seg-b').forEach(b => b.classList.remove('on'));
   btn.classList.add('on');
   const month = window._feeSelectedMonth || (document.getElementById('fee-month-filter')?.value || '');
@@ -11434,8 +11445,27 @@ function _varCountStudents(subject, grades, batch) {
   return students.filter(st => _vpMatch(st, sub, gs, batch)).length;
 }
 /* Fee of month X was carried into the next bill and that bill is now fully paid → X's fee counts as paid (late) */
+/* PERF (scale): per-student index of fee records so lookups are O(bills of that student), not O(all fees).
+   Membership only; fields are still read live from the record objects. Rebuilt when the array changes. */
+function _feesOf(st) {
+  var k = fees.length, ix = window.__feeIx;
+  if (!ix || ix.n !== k || ix.a !== fees[0] || ix.z !== fees[k-1] || ix.v !== window.__feeVer) {
+    ix = window.__feeIx = { n: k, a: fees[0], z: fees[k-1], v: window.__feeVer, id: new Map(), nm: new Map(), pos: new Map() };
+    for (var i = 0; i < k; i++) {
+      var f = fees[i]; if (!f) continue;
+      ix.pos.set(f, i);
+      if (f.studentId != null) { var a = ix.id.get(f.studentId); if (a) a.push(f); else ix.id.set(f.studentId, [f]); }
+      if (f.student != null) { var b = ix.nm.get(f.student); if (b) b.push(f); else ix.nm.set(f.student, [f]); }
+    }
+  }
+  var A = ix.id.get(st.id) || [], B = ix.nm.get(st.name) || [];
+  if (!B.length) return A; if (!A.length) return B;
+  var u = Array.from(new Set(A.concat(B)));
+  u.sort(function(x, y){ return ix.pos.get(x) - ix.pos.get(y); });
+  return u;
+}
 function _stuLateSettled(st, label) {
-  return fees.some(c => c && !c._deleted && (c.studentId === st.id || c.student === st.name) && c.month === label && c.status === 'carried' && c.carriedTo
+  return _feesOf(st).some(c => c && !c._deleted && (c.studentId === st.id || c.student === st.name) && c.month === label && c.status === 'carried' && c.carriedTo
     && _stuDirectPaid(st, c.carriedTo));
 }
 function _stuPaidForMonth(st, label) { return _stuDirectPaid(st, label); }   // a month counts only when ITS OWN bill is paid
@@ -11443,14 +11473,14 @@ function _stuPaidForMonth(st, label) { return _stuDirectPaid(st, label); }   // 
 function _stuArrearMonths(st, label) {
   const out = [], labels = [label];
   for (let guard = 0; guard < 8; guard++) {
-    const hit = fees.filter(c => c && !c._deleted && (c.studentId === st.id || c.student === st.name) && c.status === 'carried' && c.carriedTo && labels.indexOf(c.carriedTo) !== -1 && out.indexOf(c.month) === -1);
+    const hit = _feesOf(st).filter(c => c && !c._deleted && (c.studentId === st.id || c.student === st.name) && c.status === 'carried' && c.carriedTo && labels.indexOf(c.carriedTo) !== -1 && out.indexOf(c.month) === -1);
     if (!hit.length) break;
     hit.forEach(c => { out.push(c.month); labels.push(c.month); });
   }
   return out;
 }
 function _stuDirectPaid(st, label) {
-  return fees.some(f => f && !f._deleted && (f.studentId === st.id || f.student === st.name) && f.month === label
+  return _feesOf(st).some(f => f && !f._deleted && (f.studentId === st.id || f.student === st.name) && f.month === label
     && (f.type || 'monthly') === 'monthly' && f.status !== 'carried' && (f.status === 'paid' || ((f.total || 0) > 0 && (f.balance || 0) <= 0 && (f.paid || 0) > 0)));
 }
 function _varCountStudentsPaid(subject, grades, ym, batch) {
@@ -11468,7 +11498,7 @@ function _stuBatchFee(st, batch) {
   return Math.round(base / n);          // no per-batch fee entered: total fee split equally across batches
 }
 function _stuCollected(st, label) {
-  return fees.reduce((t, f) => (f && !f._deleted && (f.studentId === st.id || f.student === st.name) && f.month === label && (f.type || 'monthly') === 'monthly') ? t + (f.paid || 0) : t, 0);
+  return _feesOf(st).reduce((t, f) => (f && !f._deleted && (f.studentId === st.id || f.student === st.name) && f.month === label && (f.type || 'monthly') === 'monthly') ? t + (f.paid || 0) : t, 0);
 }
 function _vpCompute(l, ym, paidOnly) {
   const sub = String(l.subject || '').trim().toLowerCase(), batch = l.batch || '';
@@ -14136,7 +14166,7 @@ function computePredictions() {
       : -1; // -1 = no data
 
     // 3. Fees
-    const stuFees  = fees.filter(f => f.studentId === s.id || f.student === s.name);
+    const stuFees  = _feesOf(s).filter(f => f.studentId === s.id || f.student === s.name);
     const pendFees = stuFees.filter(f => f.status === 'pending' || f.status === 'overdue');
     const overFees = stuFees.filter(f => f.status === 'overdue');
     const hasFee   = stuFees.length > 0;
@@ -15253,29 +15283,16 @@ function _gfMonthAvg(studentId, yr, mo) {
 
 /* ── Helper: get avg attendance % for a student in a specific month ── */
 function _gfMonthAtt(studentId, yr, mo) {
-  const monthStr = yr + '-' + String(mo + 1).padStart(2, '0');
   let present = 0, absent = 0, late = 0;
-  for (const k of erpStorageKeys()) {
-    if (!k || !k.startsWith('_erp_att_')) continue;
-    const datePart = k.slice(9, 16);
-    if (!datePart.startsWith(monthStr.replace('-', '-'))) continue;
-    // compare full YYYY-MM
-    if (k.slice(9, 16) !== monthStr.replace('-', '-').slice(0, 7)) {
-      // Use a simpler date check
-    }
-    const dateChunk = k.slice(9, 19); // YYYY-MM-DD
-    if (!dateChunk.startsWith(monthStr)) continue;
-    try {
-      const rec = JSON.parse(erpGet(k));
-      Object.keys(rec).forEach(rk => {
-        if (!rk.startsWith(studentId + '|')) return;
-        const v = rec[rk];
-        if (v === 'P') present++;
-        else if (v === 'A') absent++;
-        else if (v === 'L') late++;
-      });
-    } catch(e) {}
-  }
+  _getAttScanForMonth(yr, mo).forEach(function(row) {   // PERF: cached month scan + per-record student index
+    const rec = row.rec;
+    _attKeysOf(rec, studentId).forEach(function(rk) {
+      const v = rec[rk];
+      if (v === 'P') present++;
+      else if (v === 'A') absent++;
+      else if (v === 'L') late++;
+    });
+  });
   const total = present + absent + late;
   return total > 0 ? Math.round((present / total) * 100) : null;
 }
@@ -16541,7 +16558,22 @@ function runBackup(source) {
     if (window.requestIdleCallback) requestIdleCallback(go, {timeout: 4000}); else go();
   }, wait);
 }
+function _bkEstimateBytes() {
+  let n = 0;
+  try { erpStorageKeys().forEach(function(k){ if (k && k.indexOf('_erp_') === 0) { const v = erpGet(k); if (v) n += v.length; } }); } catch(e) {}
+  return n;
+}
 function _runBackupNow(source) {
+  // SAFETY (scale): a full in-app snapshot is one JS string (hard limit ~500 MB) and up to 5 copies are kept in storage.
+  // Beyond ~80 MB of data that crashes the tab, so skip the in-app copy and tell the user to use the file export instead.
+  const _est = _bkEstimateBytes();
+  if (_est > 80 * 1048576) {
+    const mb = Math.round(_est / 1048576);
+    try { setBkStatus('warn', 'Data is large (' + mb + ' MB) — in-app backup copy skipped', 'Use Export Backup to save a file (or archive old attendance)'); } catch(e) {}
+    try { addBkLog('[System] ' + source + ' backup skipped — data ' + mb + ' MB is too large for an in-app copy; export a file instead'); } catch(e) {}
+    if (source !== 'auto' && source !== 'change') { try { showToast('⚠️ Data is ' + mb + ' MB — too large for in-app backup copy. Use Export Backup (file).', 6000); } catch(e) {} }
+    return;
+  }
   const data = getSnapshot();
   const json = JSON.stringify(data);
   const size = (json.length/1024).toFixed(1)+' KB';
@@ -17845,10 +17877,10 @@ function checkAndDoMonthlyReset() {
   // Also carry forward any still-unpaid balance from earlier months into the new
   // month's bill, so a student's "this month" fee reflects what they actually owe.
   const activeStudents = students.filter(s => s.status === 'active');
-  let generated = 0;
+  let generated = 0; const _newBills = [];
   activeStudents.forEach(s => {
     // Every unpaid, non-carried, non-deleted record from a PRIOR month is old debt.
-    const oldPending = fees.filter(f => f && !f._deleted &&
+    const oldPending = _feesOf(s).filter(f => f && !f._deleted &&
       (f.studentId === s.id || f.student === s.name) &&
       f.status !== 'paid' && f.status !== 'carried' &&
       (f.balance||0) > 0 && f.month !== curLbl
@@ -17856,7 +17888,7 @@ function checkAndDoMonthlyReset() {
     const carriedForward = oldPending.reduce((sum,f) => sum + (f.balance||0), 0);
     const carriedFromMonths = [...new Set(oldPending.map(f => f.month).filter(Boolean))];
 
-    const already = fees.find(f => f &&
+    const already = _feesOf(s).find(f => f &&
       (f.studentId ? f.studentId === s.id : f.student === s.name) &&
       f.month === curLbl && (f.type || 'monthly') === 'monthly'
     );
@@ -17878,7 +17910,7 @@ function checkAndDoMonthlyReset() {
     const baseAmt = _mb.amount || 0;
     if (baseAmt <= 0 && carriedForward <= 0) return; // nothing to bill this student
     const total = baseAmt + carriedForward;
-    fees.unshift({
+    _newBills.push({
       rcpt      : _newRcpt('RCP-MF-'),
       student   : s.name,
       studentId : s.id,
@@ -17903,6 +17935,7 @@ function checkAndDoMonthlyReset() {
     generated++;
   });
 
+  for (let i = _newBills.length; i > 0; i -= 5000) fees.unshift.apply(fees, _newBills.slice(Math.max(0, i - 5000), i));
   if (generated > 0) {
     saveFees();
     renderPendingCarryOver();
@@ -20992,6 +21025,7 @@ const EXAMS_KEY   = '_erp_exams';
 const NOTIFS_KEY  = '_erp_notifs';
 
 function saveFees() {
+  window.__feeVer = (window.__feeVer || 0) + 1;
   _liveRefresh();
   // Auto-clean any duplicate fee records (same student + same month) every
   // time the fees log is saved — this is what actually causes "paid
@@ -21410,6 +21444,18 @@ function saveSumData(studentId, year, month, data) {
 // app felt sluggish everywhere. Cache is cleared automatically whenever that month's
 // attendance is re-saved (see _saveAttSession).
 let _attScanCache = {};
+/* PERF (scale): keys of one attendance record that belong to a student, indexed once per record (was a full Object.keys scan per student) */
+const _attRecIdx = new WeakMap();
+function _attKeysOf(rec, sid) {
+  let m = _attRecIdx.get(rec);
+  if (!m) {
+    m = new Map();
+    for (const rk in rec) { const i = rk.indexOf('|'); if (i < 0) continue; const id = rk.slice(0, i); const a = m.get(id); if (a) a.push(rk); else m.set(id, [rk]); }
+    _attRecIdx.set(rec, m);
+  }
+  return m.get(String(sid)) || [];
+}
+let _subjMemo = { t: 0, m: new Map() };
 function _getAttScanForMonth(year, month) {
   const monthStr = year + '-' + String(month + 1).padStart(2, '0');
   if (_attScanCache[monthStr]) return _attScanCache[monthStr];
@@ -21447,8 +21493,7 @@ function getStudentAttStats(student, year, month) {
 
   const monthRows = _getAttScanForMonth(year, month);
   monthRows.forEach(({ datePart, batchId, session, rec }) => {
-    Object.keys(rec).forEach(rk => {
-      if (!rk.startsWith(student.id + '|')) return;
+    _attKeysOf(rec, student.id).forEach(rk => {
       const v      = rec[rk];
       const isMrn  = session === 'morning';
       if      (v === 'P') { present++; if (isMrn) mrnPresent++; else evnPresent++; }
@@ -21539,28 +21584,23 @@ function getStudentAttStats(student, year, month) {
   // ── Step 3: Count total classes taught per subject this month (for % calc) ──
   // Scan all att keys for present days, look up subjects via same day-order mechanism
   try {
-    const prefix = '_erp_att_';   // AUDIT FIX: was undefined -> ReferenceError swallowed -> every subject showed 100% missed
-    for (const k of erpStorageKeys()) {
-      if (k && (k.indexOf('_erp_att_dayorder_') === 0 || k === '_erp_att_index')) continue;
-      if (!k || !k.startsWith(prefix)) continue;
-      const datePart = k.slice(prefix.length, prefix.length + 10);
-      if (!datePart.startsWith(monthStr)) continue;
-      const rest    = k.slice(prefix.length + 11);
-      const lastU   = rest.lastIndexOf('_');
-      const batchId = rest.slice(0, lastU);
+    if (Date.now() - _subjMemo.t > 3000) _subjMemo = { t: Date.now(), m: new Map() };
+    for (const row of _getAttScanForMonth(year, month)) {
+      const { datePart, batchId, rec } = row;
       try {
-        const rec = JSON.parse(erpGet(k));
-        if (!rec || typeof rec !== 'object') continue;
-        const hasStudent = Object.keys(rec).some(rk => rk.startsWith(student.id + '|'));
-        if (!hasStudent) continue;
-        const doKey  = '_erp_att_dayorder_' + datePart + '_' + batchId;
-        const dayNum = erpGet(doKey);
-        const _b2    = batches.find(b => b.id === batchId);
-        const subjs  = dayNum
-          ? (((typeof _tlGetSubjectsForBatchDayOrder === 'function')
-              ? _tlGetSubjectsForBatchDayOrder(_b2 ? _b2.name : '', dayNum)
-              : getSubjectsForDayOrder(dayNum)) || [])
-          : [];
+        if (!_attKeysOf(rec, student.id).length) continue;
+        const mk = datePart + '|' + batchId;
+        let subjs = _subjMemo.m.get(mk);
+        if (!subjs) {
+          const dayNum = erpGet('_erp_att_dayorder_' + datePart + '_' + batchId);
+          const _b2    = batches.find(b => b.id === batchId);
+          subjs = dayNum
+            ? (((typeof _tlGetSubjectsForBatchDayOrder === 'function')
+                ? _tlGetSubjectsForBatchDayOrder(_b2 ? _b2.name : '', dayNum)
+                : getSubjectsForDayOrder(dayNum)) || [])
+            : [];
+          _subjMemo.m.set(mk, subjs);
+        }
         subjs.forEach(subj => {
           subjectTaughtMap[subj] = (subjectTaughtMap[subj] || 0) + 1;
         });
@@ -21611,8 +21651,7 @@ function getStudentAttCalendar(student, year, month) {
 
   const monthRows = (typeof _getAttScanForMonth === 'function') ? _getAttScanForMonth(year, month) : [];
   monthRows.forEach(({ datePart, session, rec }) => {
-    Object.keys(rec).forEach(rk => {
-      if (!rk.startsWith(student.id + '|')) return;
+    _attKeysOf(rec, student.id).forEach(rk => {
       const v = rec[rk];
       if (v !== 'P' && v !== 'A' && v !== 'L') return;
       if (!dayMap[datePart]) dayMap[datePart] = { morning: null, evening: null };
@@ -21922,7 +21961,21 @@ function renderSummaryCards() {
     grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--tx3);font-size:13px">After adding students, the schedule will appear……</div>';
     return;
   }
-  grid.innerHTML = ranked.map(item => buildSumCard(item, year, month)).join('');
+  // PERF (scale): a card per student is heavy HTML — draw the first page only, rest on demand (10,000 cards froze the app)
+  window.__sumAll = { full: ranked, ranked: ranked, year: year, month: month, shown: 0 };
+  grid.innerHTML = '';
+  _sumShowMore(60);
+}
+function _sumShowMore(n) {
+  const g = window.__sumAll, grid = document.getElementById('sum-cards-grid');
+  if (!g || !grid) return;
+  const old = document.getElementById('sum-more-btn'); if (old) old.remove();
+  const part = g.ranked.slice(g.shown, g.shown + n);
+  grid.insertAdjacentHTML('beforeend', part.map(item => buildSumCard(item, g.year, g.month)).join(''));
+  g.shown += part.length;
+  if (g.shown < g.ranked.length) {
+    grid.insertAdjacentHTML('beforeend', '<div id="sum-more-btn" style="grid-column:1/-1;text-align:center;padding:14px"><button class="btn" onclick="_sumShowMore(60)">Show more (' + (g.ranked.length - g.shown) + ' remaining)</button></div>');
+  }
 }
 
 function buildSubjectMissedHtml(att) {
@@ -22689,12 +22742,12 @@ function sendAllSummaryWA() {
 
 /* ── Filter ── */
 function filterSummaryCards(query) {
-  const q = query.toLowerCase();
-  document.querySelectorAll('#sum-cards-grid > .sum-card').forEach(card => {
-    const nameEl = card.querySelector('[style*="font-weight:700"]');
-    if (!nameEl) return;
-    card.style.display = nameEl.textContent.toLowerCase().includes(q) ? '' : 'none';
-  });
+  const q = String(query || '').toLowerCase().trim(), g = window.__sumAll, grid = document.getElementById('sum-cards-grid');
+  if (!g || !grid) return;
+  g.ranked = q ? g.full.filter(r => String(r.student.name || '').toLowerCase().includes(q) || String(r.student.id || '').toLowerCase().includes(q)) : g.full;
+  g.shown = 0; grid.innerHTML = '';
+  if (!g.ranked.length) { grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:30px;color:var(--tx3);font-size:13px">No student found</div>'; return; }
+  _sumShowMore(60);
 }
 
 /* ── Init Summary Page ── */
@@ -26014,12 +26067,17 @@ function _localISO(d) {   // local YYYY-MM-DD (toISOString() is UTC and shifts t
 }
 var _rcptSeq = 0;
 function _newRcpt(prefix) {   // unique receipt no. (old scheme collided: 78% of monthly bill runs for 350 students)
-  var used = new Set((typeof fees !== 'undefined' ? fees : []).map(function(f){ return f && f.rcpt; }));
+  var _fa = (typeof fees !== 'undefined' ? fees : []), _c = window.__rcptUsed;
+  if (!_c || _c.n !== _fa.length || _c.a !== _fa[0] || _c.v !== window.__feeVer) {      // PERF: reuse the set while fees are unchanged
+    _c = window.__rcptUsed = { n: _fa.length, a: _fa[0], v: window.__feeVer, set: new Set(_fa.map(function(f){ return f && f.rcpt; })) };
+  }
+  var used = _c.set;
   var r;
   do {
     _rcptSeq = (_rcptSeq + 1) % 1296;
     r = (prefix || 'RCP-') + Date.now().toString(36).toUpperCase().slice(-5) + _rcptSeq.toString(36).toUpperCase().padStart(2,'0') + Math.random().toString(36).slice(2,4).toUpperCase();
   } while (used.has(r));
+  used.add(r);
   return r;
 }
 function _fixDuplicateReceipts() {   // old data: same receipt no. on two records made Collect/Edit/Delete hit the wrong one

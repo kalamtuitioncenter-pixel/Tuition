@@ -2068,6 +2068,7 @@ html.lite .card,html.lite .stat,html.lite .vz-card{animation:none!important}
 
   <!-- TAB 1: Staff List -->
   <div id="sf-panel-list">
+    <div id="sf-coverage"></div>
     <div class="toolbar">
       <button class="btn btn-p" onclick="showModal('addStaff')"><svg viewBox="0 0 14 14" fill="none"><path d="M7 2v10M2 7h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span id="btn-add-sf">Add Staff</span></button>
       <button class="btn" style="margin-left:auto" onclick="exportPayrollCSV()">⬇ Export Payroll</button>
@@ -5197,6 +5198,7 @@ const MODALS = {
         <input class="fi" id="m-sfbasic" type="number" placeholder="e.g. 30000" oninput="calcStaffSalary()" style="font-size:16px;font-weight:600">
         <div style="font-size:10px;color:var(--tx3);margin-top:3px">Enter manually. It stays the same every month until you change it.</div>
       </div>
+      ${_asgnBlockHTML('msf', null)}
       ${_vpBlockHTML('msf')}
       <div class="frow">
         <div class="fg"><label class="fl">PF Deduction ₹</label><input class="fi" id="m-sfpf" type="number" placeholder="1800" oninput="calcStaffSalary()"></div>
@@ -11622,6 +11624,53 @@ function _vpBlockHTML(prefix) {
     + '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding:8px 12px;background:#cffafe;border-radius:8px"><span style="font-size:12px;font-weight:600;color:#0c4a6e">Variable pay (this month)</span><span style="font-size:18px;font-weight:800;color:#0891b2" id="' + prefix + '-vp-total">₹0</span></div>'
     + '</div>';
 }
+/* ── Batch ↔ Teacher assignment (works for Consolidated AND Variable pay) ── */
+function _batchVal(b) { return b.name + ' – ' + b.time; }
+function _teacherBatchList(s) {
+  const out = [];
+  ((s && s.assignedBatches) || []).forEach(x => { if (x && out.indexOf(x) === -1) out.push(x); });
+  ((s && s.varLines) || []).forEach(l => { if (l && l.batch && out.indexOf(l.batch) === -1) out.push(l.batch); });
+  return out;
+}
+function _asgnBatchHTML(prefix, selected) {
+  const sel = selected || [];
+  if (!batches.length) return '<div style="font-size:11px;color:var(--tx3)">No batches created yet.</div>';
+  return '<div id="' + prefix + '-asgn" style="display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px">'
+    + batches.map(b => { const v = _batchVal(b); const on = sel.some(x => _vpBatchEq(x, v));
+        return '<label style="display:flex;align-items:center;gap:4px;cursor:pointer;background:var(--bg);border:.5px solid var(--br);border-radius:8px;padding:4px 8px"><input type="checkbox" class="asgn-batch" value="' + escHtml(v) + '"' + (on ? ' checked' : '') + '> ' + escHtml(v) + '</label>'; }).join('')
+    + '</div>';
+}
+function _asgnBlockHTML(prefix, s) {
+  return '<div class="fg" style="margin-top:8px"><label class="fl">🏫 Batches assigned to this teacher <span style="font-size:10px;color:var(--tx3);font-weight:400">(every student must come under a teacher via batch — applies to Variable &amp; Consolidated pay)</span></label>'
+    + _asgnBatchHTML(prefix, _teacherBatchList(s || {})) + '</div>';
+}
+function _asgnCollect(prefix) {
+  return Array.from(document.querySelectorAll('#' + prefix + '-asgn .asgn-batch:checked')).map(c => c.value);
+}
+/* Active students whose batch(es) are not under ANY active teacher */
+function _studentsWithoutTeacher() {
+  const covered = [];
+  (staffData || []).forEach(t => { if (t && t.name && t.status !== 'inactive') _teacherBatchList(t).forEach(b => covered.push(b)); });
+  return students.filter(st => st && st.status === 'active' && st.name && !_stuBatchList(st).some(c => covered.some(b => _vpBatchEq(c, b))));
+}
+function renderTeacherCoverage() {
+  const box = document.getElementById('sf-coverage'); if (!box) return;
+  const miss = _studentsWithoutTeacher();
+  const rows = batches.map(b => {
+    const v = _batchVal(b);
+    const ts = staffData.filter(t => t && t.name && _teacherBatchList(t).some(x => _vpBatchEq(x, v))).map(t => escHtml(t.name));
+    const n = students.filter(st => st && st.status === 'active' && _stuBatchList(st).some(c => _vpBatchEq(c, v))).length;
+    return '<tr><td style="font-size:11px">' + escHtml(v) + '</td><td style="font-size:11px;text-align:center">' + n + '</td><td style="font-size:11px;color:' + (ts.length ? 'var(--tx)' : '#dc2626') + '">' + (ts.length ? ts.join(', ') : '⚠️ No teacher') + '</td></tr>';
+  }).join('');
+  let byB = {};
+  miss.forEach(st => { const k = _stuBatchList(st)[0] || 'No batch'; (byB[k] = byB[k] || []).push(st.name); });
+  const list = Object.keys(byB).map(k => '<div style="font-size:11px;margin-top:3px"><b>' + escHtml(k) + '</b> (' + byB[k].length + '): ' + byB[k].slice(0, 12).map(escHtml).join(', ') + (byB[k].length > 12 ? ' …' : '') + '</div>').join('');
+  box.innerHTML = '<div style="border:.5px solid ' + (miss.length ? '#f59e0b' : '#bbf7d0') + ';background:' + (miss.length ? '#fffbeb' : '#f0fdf4') + ';border-radius:10px;padding:8px 12px;margin-bottom:10px">'
+    + '<div style="font-size:12px;font-weight:700;color:' + (miss.length ? '#92400e' : '#166534') + '">' + (miss.length ? '⚠️ ' + miss.length + ' student(s) have no teacher — assign their batch to a teacher (Edit staff → Batches)' : '✅ Every student is under a teacher (via batch)') + '</div>'
+    + (miss.length ? list : '')
+    + (rows ? '<details style="margin-top:6px"><summary style="font-size:11px;cursor:pointer;color:var(--tx2)">Batch → Teacher overview</summary><table style="width:100%;margin-top:4px"><thead><tr><th style="font-size:10px;text-align:left">Batch</th><th style="font-size:10px">Students</th><th style="font-size:10px;text-align:left">Teacher(s)</th></tr></thead><tbody>' + rows + '</tbody></table></details>' : '')
+    + '</div>';
+}
 function renderStaff() {
   document.getElementById('sf-body').innerHTML = staffData.filter(s=>s&&s.name).map((s,i) => {
     const gross = getStaffBasePay(s);
@@ -11637,7 +11686,7 @@ function renderStaff() {
         </div>
       </td>
       <td><span class="badge bp" style="font-size:10px">${escHtml(s.desg)}</span></td>
-      <td style="font-size:11px;color:var(--tx2)">${escHtml(s.subjects)}</td>
+      <td style="font-size:11px;color:var(--tx2)">${escHtml(s.subjects)}${_teacherBatchList(s).length ? '<div style="font-size:9px;color:#0891b2;margin-top:2px">🏫 ' + _teacherBatchList(s).map(escHtml).join(' · ') + '</div>' : '<div style="font-size:9px;color:#dc2626;margin-top:2px">No batch assigned</div>'}</td>
       <td><span style="font-size:10px;font-weight:600;background:${s.session==='morning'?'#fef9c3':s.session==='evening'?'#ede9fe':'#dbeafe'};color:${s.session==='morning'?'#92400e':s.session==='evening'?'#5b21b6':'#1e40af'};padding:2px 7px;border-radius:8px">${s.session==='morning'?'☀️ Morning':s.session==='evening'?'🌙 Evening':'☀️🌙 Both'}</span></td>
       <td style="font-weight:600;font-size:12px">₹${gross.toLocaleString('en-IN')}${s.payType==='variable'?'<div style="font-size:9px;color:#0891b2;font-weight:700">VARIABLE</div>':''}</td>
       <td style="font-weight:700;color:#16a34a;font-size:12px">₹${net.toLocaleString('en-IN')}</td>
@@ -11651,6 +11700,7 @@ function renderStaff() {
       </td>
     </tr>`;
   }).join('');
+  try { renderTeacherCoverage(); } catch(e) { console.warn(e); }
   // Update staff attendance dropdown
   const sel = document.getElementById('sf-att-staff');
   if (sel) {
@@ -11679,6 +11729,7 @@ function saveStaff() {
     session: document.getElementById('m-sfsession')?.value || 'both',
     joinDate: document.getElementById('m-sfjoin')?.value || '',
     exp: document.getElementById('m-sfexp')?.value.trim() || '0 yrs',
+    assignedBatches: _asgnCollect('msf'),
     payType: isVarNew ? 'variable' : 'fixed', varLines: varLinesNew, varPaidOnly: varPaidOnlyNew,
     consolidatedPay: basic, extraDed: other, extraDedNote: otherNote,
     color: COLORS[staffData.length % COLORS.length]
@@ -11871,6 +11922,7 @@ function editStaffMember(idx) {
       </div>
 
       <!-- Variable pay (subject-wise, per student) -->
+      ${_asgnBlockHTML('esf', s)}
       ${_vpBlockHTML('esf')}
 
       <!-- Bonus row -->
@@ -11955,6 +12007,7 @@ function saveEditStaff(idx) {
   s.joinDate   = document.getElementById('esf-join')?.value         || s.joinDate;
   s.exp        = document.getElementById('esf-exp')?.value.trim()   || s.exp;
   s.payType    = isVar ? 'variable' : 'fixed';
+  s.assignedBatches = _asgnCollect('esf');
   if (isVar) {
     s.varLines = vpCollect('esf');
     s.varPaidOnly = document.getElementById('esf-vp-paidonly') ? document.getElementById('esf-vp-paidonly').checked : true;
@@ -12200,6 +12253,13 @@ function saveStaffAtt() {
 /* LOP divisor: 30 days for every month, actual days (28/29) for February */
 function _lopBaseDays(yr, mo) { return mo === 2 ? new Date(yr, 2, 0).getDate() : 30; }
 
+/* Manual LOP override: s.lopManual = { 'YYYY-MM': days }. When present for the month it REPLACES the auto-calculated LOP (absent + LOP + late conversion). */
+function _lopManualFor(s, ym) {
+  var m = s && s.lopManual ? s.lopManual[ym] : null;
+  if (m === undefined || m === null || m === '') return null;
+  var n = parseFloat(m);
+  return (isNaN(n) || n < 0) ? null : n;
+}
 function _calcStaffPay(s, yr, mo, daysInMonth, latesToLeave) {
   var lopDays=0, clDays=0, hDays=0, lateDays=0;
   for (var d=1; d<=daysInMonth; d++) {
@@ -12216,10 +12276,12 @@ function _calcStaffPay(s, yr, mo, daysInMonth, latesToLeave) {
   var extraDed   = s.extraDed || 0;
   var bonus      = s.bonus || 0;
   var effectiveLop = lopDays + lateAsLop;
+  var _autoLop = effectiveLop, _man = _lopManualFor(s, yr + '-' + String(mo).padStart(2, '0'));
+  if (_man !== null) { effectiveLop = _man; lopDays = _man; lateAsLop = 0; }
   var lopDed = Math.round(effectiveLop * dailyRate);
   var arrears = getStaffArrears(s, yr + '-' + String(mo).padStart(2, '0'));   // old-month fees cleared this month — no LOP on this
   var net = Math.max(0, pay + arrears + bonus - lopDed - extraDed);
-  return { s:s, pay:pay, arrears:arrears, bonus:bonus, lopDays:lopDays, clDays:clDays, hDays:hDays, lateDays:lateDays, lateAsLop:lateAsLop, lopDed:lopDed, extraDed:extraDed, net:net, dailyRate:dailyRate };
+  return { s:s, manualLop:(_man !== null), autoLop:_autoLop, pay:pay, arrears:arrears, bonus:bonus, lopDays:lopDays, clDays:clDays, hDays:hDays, lateDays:lateDays, lateAsLop:lateAsLop, lopDed:lopDed, extraDed:extraDed, net:net, dailyRate:dailyRate };
 }
 
 /* ── Class-wise Income Summary — dashboard card ── */
@@ -12452,6 +12514,11 @@ function generatePayroll() {
       +'      <input type="text" placeholder="Reason (e.g. Advance)" id="xtra-note-'+s.id+'" value="'+(s.extraDedNote||'')+'" '
       +'             style="flex:1;border:.5px solid var(--br);border-radius:6px;padding:5px 8px;font-size:12px;font-family:inherit;background:var(--bg);color:var(--tx)">'
       +'    </div>'
+      +'    <div style="margin-top:8px;padding:8px;border:.5px dashed var(--br);border-radius:8px;background:var(--bg)">'
+      +'      <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--tx);cursor:pointer"><input type="checkbox" id="lop-man-'+s.id+'" '+(item.manualLop?'checked':'')+' onchange="var i=document.getElementById(\'lop-days-'+s.id+'\');i.disabled=!this.checked;if(this.checked&&i.value===\'\')i.value='+item.autoLop+';">&#9997;&#65039; Manual LOP (override auto)</label>'
+      +'      <div style="display:flex;align-items:center;gap:8px;margin-top:6px"><input type="number" min="0" step="0.5" id="lop-days-'+s.id+'" value="'+(item.manualLop?item.lopDays:'')+'" '+(item.manualLop?'':'disabled ')+'placeholder="LOP days" style="width:90px;border:.5px solid var(--br);border-radius:6px;padding:5px 8px;font-size:12px;font-family:inherit;background:var(--bg);color:var(--tx)">'
+      +'      <span style="font-size:11px;color:var(--tx3)">'+(item.manualLop?'Manual (auto would be '+item.autoLop+' d)':'Auto from attendance: '+item.autoLop+' d')+'</span></div>'
+      +'    </div>'
       +'    <button class="btn btn-p btn-sm" style="width:100%;margin-top:8px;justify-content:center" onclick="applyPayrollEdits(\''+s.id+'\')">&#128190; Save Payroll Changes</button>'
       +'  </div>'
       +'</div>'
@@ -12538,7 +12605,8 @@ function openSalaryPaidModal(staffId) {
   const lateAsLopM  = ltlM > 0 ? Math.floor(lateDaysM / ltlM) : 0;
   const pay       = getStaffBasePay(s, yr + '-' + String(mo).padStart(2, '0'));
   const dailyRate = pay / _lopBaseDays(yr, mo);
-  const lopDed    = Math.round((lopDays + lateAsLopM) * dailyRate);
+  const _manM     = _lopManualFor(s, yr + '-' + String(mo).padStart(2, '0'));
+  const lopDed    = Math.round((_manM !== null ? _manM : (lopDays + lateAsLopM)) * dailyRate);
   const extraDed  = s.extraDed || 0;
   const bonus     = s.bonus || 0;
   const net       = Math.max(0, pay + bonus - lopDed - extraDed);
@@ -12789,6 +12857,12 @@ function applyPayrollEdits(staffId) {
   s.bonusNote    = bonusNote;
   s.extraDed     = xtraAmt;
   s.extraDedNote = xtraNote;
+  var _ym = document.getElementById('sf-pay-month')?.value;
+  if (_ym) {
+    var _chk = document.getElementById('lop-man-'+staffId), _dv = parseFloat(document.getElementById('lop-days-'+staffId)?.value);
+    s.lopManual = s.lopManual || {};
+    if (_chk && _chk.checked && !isNaN(_dv) && _dv >= 0) s.lopManual[_ym] = _dv; else delete s.lopManual[_ym];
+  }
 
   saveStaffData();
   showToast('✅ Payroll updated for '+s.name);
@@ -12815,6 +12889,7 @@ function exportPayrollCSV() {
     const hra=s.hra||0;
     const ta=s.ta||0;
     const gross=base+hra+ta;
+    const _manC=_lopManualFor(s, month); if(_manC!==null) lop=_manC;
     const lopDed=Math.round(gross/_lopBaseDays(yr,mo)*lop);
     const extraDed=s.extraDed||0;
     const pf=s.pf||0;
@@ -13738,7 +13813,8 @@ function computeStaffMonthSummary(s, monthVal) {
   const lateAsLop  = latesToLeave > 0 ? Math.floor(lateDays / latesToLeave) : 0;
   const pay         = getStaffBasePay(s, monthVal);
   const dailyRate    = pay / _lopBaseDays(yr, mo);
-  const effectiveLop = lopDays + absentDays + lateAsLop;   // Absent is deducted exactly like LOP
+  let effectiveLop = lopDays + absentDays + lateAsLop;   // Absent is deducted exactly like LOP
+  const _manS = _lopManualFor(s, monthVal); if (_manS !== null) effectiveLop = _manS;
   const lopDed        = Math.round(effectiveLop * dailyRate);
   const extraDed      = s.extraDed || 0;
   const arrears        = getStaffArrears(s, monthVal);

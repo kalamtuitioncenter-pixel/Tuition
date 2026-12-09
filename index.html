@@ -2103,6 +2103,21 @@ html.lite .card,html.lite .stat,html.lite .vz-card{animation:none!important}
     </div>
     <!-- Staff attendance rows -->
     <div id="sf-att-grid"></div>
+    <!-- Monthly calendar view (per staff) -->
+    <div class="card" id="sf-mv-card" style="margin-top:14px;padding:12px 16px">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--tx);cursor:pointer"><input type="checkbox" id="sf-mv-toggle" onchange="sfMvToggle()"> 📅 Show Monthly View <span style="font-size:11px;font-weight:400;color:var(--tx3)">(staff-wise calendar &amp; summary)</span></label>
+      <div id="sf-mv-body" style="display:none;margin-top:10px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <select class="fi" id="sf-mv-staff" style="max-width:200px;font-size:13px" onchange="renderStaffMonthView()"></select>
+        <input type="month" class="fi" id="sf-mv-month" style="max-width:170px;font-size:13px" onchange="renderStaffMonthView()">
+        <button class="btn btn-sm" onclick="sfMvSetMonth(0)">This month</button>
+        <button class="btn btn-sm" onclick="sfMvSetMonth(-1)">Last month</button>
+      </div>
+      <div id="sf-mv-cal"></div>
+      <div id="sf-mv-detail" style="margin-top:10px"></div>
+      <div id="sf-mv-sum" style="margin-top:10px"></div>
+      </div>
+    </div>
     <!-- Save confirmation -->
     <div id="sf-att-saved" style="display:none;background:#f0fdf4;border:.5px solid #bbf7d0;border-radius:8px;padding:10px 14px;font-size:12px;color:#166534;margin-top:8px">
       ✅ Attendance saved successfully!
@@ -12218,6 +12233,91 @@ function setStaffAtt(staffId, date, session, val) {
   window.__STAFF_ATT_DIRTY__ = true;
   try { _pendingBadgeUpdate(); } catch(e){}
 }
+
+/* ── Staff monthly calendar view ── */
+var _SMV = { open: '' };
+var _SMV_LBL = { '': ['✅ Present','#dcfce7','#166534'], P: ['✅ Present','#dcfce7','#166534'], A: ['❌ Absent','#fee2e2','#991b1b'], L: ['⏰ Late','#fef9c3','#78350f'], CL: ['🌿 CL','#fef3c7','#92400e'], LOP: ['💸 LOP','#ede9fe','#5b21b6'], H: ['🏖 Holiday','#dbeafe','#1e40af'] };
+function sfMvToggle() {
+  var on = document.getElementById('sf-mv-toggle').checked;
+  document.getElementById('sf-mv-body').style.display = on ? '' : 'none';
+  if (on) renderStaffMonthView();
+}
+function sfMvSetMonth(delta) {
+  var n = new Date(); n = new Date(n.getFullYear(), n.getMonth() + delta, 1);
+  document.getElementById('sf-mv-month').value = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0');
+  _SMV.open = ''; renderStaffMonthView();
+}
+function _smvDay(s, date) {
+  var sess = s.session || 'both';
+  var m = (sess === 'both' || sess === 'morning') ? (staffAtt[s.id + '|' + date + '|morning'] || '') : null;
+  var e = (sess === 'both' || sess === 'evening') ? (staffAtt[s.id + '|' + date + '|evening'] || '') : null;
+  var legacy = staffAtt[s.id + '|' + date] || '';
+  var hasSess = (m !== null && staffAtt[s.id + '|' + date + '|morning']) || (e !== null && staffAtt[s.id + '|' + date + '|evening']);
+  if (legacy && !hasSess) { if (m !== null) m = legacy; if (e !== null) e = legacy; }   // old data saved as one day-value
+  var order = ['LOP', 'A', 'CL', 'L', 'H'], vals = [m, e].filter(function(x){ return x !== null; });
+  var day = ''; for (var i = 0; i < order.length; i++) if (vals.indexOf(order[i]) !== -1) { day = order[i]; break; }
+  return { m: m, e: e, day: day };
+}
+function renderStaffMonthView() {
+  var cal = document.getElementById('sf-mv-cal'); if (!cal) return;
+  var _t = document.getElementById('sf-mv-toggle'); if (_t && !_t.checked) return;   // hidden until the checkbox is ticked
+  var sel = document.getElementById('sf-mv-staff'), mEl = document.getElementById('sf-mv-month');
+  var list = (staffData || []).filter(function(x){ return x && x.name; });
+  var cur = sel.value;
+  sel.innerHTML = list.map(function(x){ return '<option value="' + escHtml(x.id) + '">' + escHtml(x.name) + '</option>'; }).join('');
+  if (cur && list.some(function(x){ return x.id === cur; })) sel.value = cur;
+  if (!mEl.value) { var n = new Date(); mEl.value = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0'); }
+  var s = list.find(function(x){ return x.id === sel.value; });
+  if (!s) { cal.innerHTML = '<div style="font-size:12px;color:var(--tx3)">No staff yet.</div>'; document.getElementById('sf-mv-sum').innerHTML = ''; document.getElementById('sf-mv-detail').innerHTML = ''; return; }
+  var p = mEl.value.split('-'), yr = +p[0], mo = +p[1], dim = new Date(yr, mo, 0).getDate(), first = new Date(yr, mo - 1, 1).getDay();
+  var today = _todayISO(), join = s.joinDate || '';
+  var dn = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  var cells = dn.map(function(x){ return '<div style="font-size:10px;font-weight:700;color:var(--tx3);text-align:center">' + x + '</div>'; }).join('');
+  for (var i = 0; i < first; i++) cells += '<div></div>';
+  var cnt = { P: 0, A: 0, L: 0, CL: 0, LOP: 0, H: 0 }, dates = { A: [], L: [], CL: [], LOP: [], H: [] };
+  for (var d = 1; d <= dim; d++) {
+    var date = yr + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    var future = date > today, before = join && date < join;
+    if (future || before) { cells += '<div style="min-height:46px;border:.5px dashed var(--br);border-radius:8px;padding:3px;font-size:11px;color:var(--tx3);opacity:.5">' + d + '</div>'; continue; }
+    var r = _smvDay(s, date);
+    var key = r.day || 'P'; cnt[key]++;
+    if (r.day) {
+      var tag = (r.m !== null && r.e !== null) ? ((r.m === r.e) ? '' : (r.m && r.m !== 'P' ? ' (M)' : ' (E)')) : '';
+      dates[r.day].push(d + tag);
+    }
+    var c = _SMV_LBL[r.day];
+    var chip = function(v, t){ if (v === null) return ''; var cc = _SMV_LBL[v] || _SMV_LBL['']; return '<span style="font-size:8px;font-weight:700;background:' + cc[1] + ';color:' + cc[2] + ';border-radius:4px;padding:0 3px">' + t + ' ' + (v === '' || v === 'P' ? '✓' : v) + '</span>'; };
+    cells += '<div onclick="sfMvOpen(\'' + date + '\')" style="min-height:46px;cursor:pointer;border:' + (_SMV.open === date ? '2px solid var(--pr)' : '.5px solid var(--br)') + ';border-radius:8px;padding:3px;background:' + (r.day ? c[1] : 'var(--card)') + '">'
+      + '<div style="font-size:11px;font-weight:700;color:' + (r.day ? c[2] : 'var(--tx)') + '">' + d + '</div>'
+      + '<div style="display:flex;gap:2px;flex-wrap:wrap;margin-top:2px">' + chip(r.m, 'M') + chip(r.e, 'E') + '</div></div>';
+  }
+  cal.innerHTML = '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;max-width:520px">' + cells + '</div>';
+  var chips = [['P','✅ Present'],['A','❌ Absent'],['L','⏰ Late'],['CL','🌿 CL'],['LOP','💸 LOP'],['H','🏖 Holiday']].map(function(x){
+    var c = _SMV_LBL[x[0]]; var ds = dates[x[0]];
+    return '<div style="background:' + c[1] + ';color:' + c[2] + ';border-radius:8px;padding:6px 10px;font-size:12px"><b>' + x[1] + ': ' + cnt[x[0]] + '</b>' + (ds && ds.length ? '<div style="font-size:11px;margin-top:2px">' + ds.join(', ') + '</div>' : '') + '</div>';
+  }).join('');
+  document.getElementById('sf-mv-sum').innerHTML = '<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;margin-bottom:4px">Summary — ' + escHtml(s.name) + ' · ' + mEl.value + '</div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px">' + chips + '</div><div style="font-size:10px;color:var(--tx3);margin-top:4px">(M) = morning only, (E) = evening only. Future days / days before joining are not counted.</div>';
+  if (_SMV.open && _SMV.open.slice(0, 7) === mEl.value) sfMvOpen(_SMV.open, true); else document.getElementById('sf-mv-detail').innerHTML = '';
+}
+function sfMvOpen(date, keep) {
+  _SMV.open = date;
+  var s = staffData.find(function(x){ return x.id === document.getElementById('sf-mv-staff').value; }); if (!s) return;
+  if (!keep) renderStaffMonthView();
+  var r = _smvDay(s, date), dt = new Date(date + 'T00:00:00');
+  var row = function(lbl, v){ if (v === null) return ''; var c = _SMV_LBL[v] || _SMV_LBL['']; return '<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0"><span style="font-size:12px;color:var(--tx2)">' + lbl + '</span><span style="font-size:12px;font-weight:700;background:' + c[1] + ';color:' + c[2] + ';border-radius:6px;padding:2px 8px">' + c[0] + '</span></div>'; };
+  document.getElementById('sf-mv-detail').innerHTML = '<div style="border:.5px solid var(--br);border-radius:10px;padding:8px 12px;background:var(--bg)"><div style="font-size:12px;font-weight:700;color:var(--tx);margin-bottom:2px">' + dt.toDateString() + ' — ' + escHtml(s.name) + '</div>'
+    + row('🌅 Morning', r.m) + row('🌆 Evening', r.e)
+    + '<button class="btn btn-sm" style="margin-top:6px" onclick="sfMvEditDay(\'' + date + '\')">✏️ Edit this day</button></div>';
+}
+function sfMvEditDay(date) {
+  var el = document.getElementById('sf-att-date'); el.value = date; renderStaffAttGrid();
+  var g = document.getElementById('sf-att-grid'); if (g && g.scrollIntoView) g.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+(function(){   // keep the calendar in sync with the day grid
+  var _g = window.renderStaffAttGrid, _s = window.setStaffAtt;
+  window.renderStaffAttGrid = function(){ var r = _g.apply(this, arguments); try { renderStaffMonthView(); } catch(e) { console.warn(e); } return r; };
+  window.setStaffAtt = function(){ var r = _s.apply(this, arguments); try { renderStaffMonthView(); } catch(e) {} return r; };
+})();
 
 /* Staff default = Present: on Save, every staff slot on the selected date that was
    left untouched is stored as an explicit 'P'. Only changed ones (A / L / CL / LOP / H) differ. */

@@ -1655,6 +1655,22 @@ html.lite .card,html.lite .stat,html.lite .vz-card{animation:none!important}
     <button class="btn btn-wa" onclick="sendLateWA()" style="padding:9px 14px;background:#ca8a04;border-color:#a16207"><svg viewBox="0 0 16 16" fill="none" width="14" height="14"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.3"/><path d="M8 5v3l2 1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>Alert Late</button>
     <button class="btn" onclick="showMonthlyAttSummary()" style="padding:9px 14px"><svg viewBox="0 0 16 16" fill="none" width="14" height="14"><rect x="2" y="2" width="12" height="12" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M5 8h6M5 5h4M5 11h6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>Monthly Report</button>
   </div>
+  <!-- Student monthly calendar view -->
+  <div class="card" id="sa-mv-card" style="margin-top:14px;padding:12px 16px">
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--tx);cursor:pointer"><input type="checkbox" id="sa-mv-toggle" onchange="saMvToggle()"> 📅 Show Student Monthly View <span style="font-size:11px;font-weight:400;color:var(--tx3)">(one student's calendar &amp; summary)</span></label>
+    <div id="sa-mv-body" style="display:none;margin-top:10px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <input class="fi" id="sa-mv-q" placeholder="🔍 Search student name / ID" style="max-width:210px;font-size:13px" oninput="saMvFill()">
+        <select class="fi" id="sa-mv-stu" style="max-width:230px;font-size:13px" onchange="_SAMV.open='';renderStudentMonthView()"></select>
+        <input type="month" class="fi" id="sa-mv-month" style="max-width:170px;font-size:13px" onchange="_SAMV.open='';renderStudentMonthView()">
+        <button class="btn btn-sm" onclick="saMvSetMonth(0)">This month</button>
+        <button class="btn btn-sm" onclick="saMvSetMonth(-1)">Last month</button>
+      </div>
+      <div id="sa-mv-cal"></div>
+      <div id="sa-mv-detail" style="margin-top:10px"></div>
+      <div id="sa-mv-sum" style="margin-top:10px"></div>
+    </div>
+  </div>
 </div>
 
 <!-- ═══════════════ COMMUTE ═══════════════ -->
@@ -12234,6 +12250,81 @@ function setStaffAtt(staffId, date, session, val) {
   try { _pendingBadgeUpdate(); } catch(e){}
 }
 
+/* ── Student monthly calendar view (Attendance page) ── */
+var _SAMV = { open: '' };
+var _SA_LBL = { P: ['✅ Present','#dcfce7','#166534'], A: ['❌ Absent','#fee2e2','#991b1b'], L: ['⏰ Late','#fef9c3','#78350f'] };
+function saMvToggle() {
+  var on = document.getElementById('sa-mv-toggle').checked;
+  document.getElementById('sa-mv-body').style.display = on ? '' : 'none';
+  if (on) { saMvFill(); }
+}
+function saMvSetMonth(delta) {
+  var n = new Date(); n = new Date(n.getFullYear(), n.getMonth() + delta, 1);
+  document.getElementById('sa-mv-month').value = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0');
+  _SAMV.open = ''; renderStudentMonthView();
+}
+function saMvFill() {
+  var q = (document.getElementById('sa-mv-q').value || '').toLowerCase().trim(), sel = document.getElementById('sa-mv-stu'), cur = sel.value;
+  var list = students.filter(function(x){ return x && x.status === 'active' && x.name && (!q || String(x.name).toLowerCase().indexOf(q) !== -1 || String(x.id).toLowerCase().indexOf(q) !== -1); }).slice(0, 200);
+  sel.innerHTML = list.length ? list.map(function(x){ return '<option value="' + escHtml(x.id) + '">' + escHtml(x.name) + ' (' + escHtml(String(x.grade || '')) + ')</option>'; }).join('') : '<option value="">No student found</option>';
+  if (cur && list.some(function(x){ return x.id === cur; })) sel.value = cur;
+  renderStudentMonthView();
+}
+function _samvWorst(a, b) { var o = { A: 3, L: 2, P: 1 }; return (o[b] || 0) > (o[a] || 0) ? b : a; }
+function _samvMonth(stu, yr, mo0) {   // → { 'YYYY-MM-DD': { m, e, mb, eb } }
+  var out = {};
+  _getAttScanForMonth(yr, mo0).forEach(function(row) {
+    var keys = _attKeysOf(row.rec, stu.id); if (!keys.length) return;
+    var d = out[row.datePart] || (out[row.datePart] = { m: null, e: null, mb: '', eb: '' });
+    var b = batches.find(function(x){ return x.id === row.batchId; }); var bn = b ? b.name : '';
+    keys.forEach(function(rk) {
+      var v = row.rec[rk]; if (v !== 'P' && v !== 'A' && v !== 'L') return;
+      if (row.session === 'morning') { d.m = d.m ? _samvWorst(d.m, v) : v; d.mb = bn; } else { d.e = d.e ? _samvWorst(d.e, v) : v; d.eb = bn; }
+    });
+  });
+  return out;
+}
+function renderStudentMonthView() {
+  var cal = document.getElementById('sa-mv-cal'); if (!cal) return;
+  var tg = document.getElementById('sa-mv-toggle'); if (tg && !tg.checked) return;
+  var mEl = document.getElementById('sa-mv-month');
+  if (!mEl.value) { var n = new Date(); mEl.value = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0'); }
+  var stu = students.find(function(x){ return x.id === document.getElementById('sa-mv-stu').value; });
+  if (!stu) { cal.innerHTML = '<div style="font-size:12px;color:var(--tx3)">Search and select a student.</div>'; document.getElementById('sa-mv-sum').innerHTML = ''; document.getElementById('sa-mv-detail').innerHTML = ''; return; }
+  var p = mEl.value.split('-'), yr = +p[0], mo = +p[1], dim = new Date(yr, mo, 0).getDate(), first = new Date(yr, mo - 1, 1).getDay();
+  var data = _samvMonth(stu, yr, mo - 1), today = _todayISO();
+  var cells = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(function(x){ return '<div style="font-size:10px;font-weight:700;color:var(--tx3);text-align:center">' + x + '</div>'; }).join('');
+  for (var i = 0; i < first; i++) cells += '<div></div>';
+  var cnt = { P: 0, A: 0, L: 0 }, dates = { A: [], L: [] }, notMarked = 0;
+  var chip = function(v, t){ if (!v) return ''; var c = _SA_LBL[v]; return '<span style="font-size:8px;font-weight:700;background:' + c[1] + ';color:' + c[2] + ';border-radius:4px;padding:0 3px">' + t + ' ' + (v === 'P' ? '✓' : v) + '</span>'; };
+  for (var d = 1; d <= dim; d++) {
+    var date = yr + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0'), r = data[date];
+    if (date > today) { cells += '<div style="min-height:46px;border:.5px dashed var(--br);border-radius:8px;padding:3px;font-size:11px;color:var(--tx3);opacity:.5">' + d + '</div>'; continue; }
+    if (!r || (!r.m && !r.e)) { notMarked++; cells += '<div style="min-height:46px;border:.5px solid var(--br);border-radius:8px;padding:3px;font-size:11px;color:var(--tx3)">' + d + '<div style="font-size:9px">—</div></div>'; continue; }
+    var day = _samvWorst(r.m || 'P', r.e || 'P'); var c = _SA_LBL[day];
+    [r.m, r.e].forEach(function(v){ if (v) cnt[v]++; });
+    if (r.m === 'A' || r.m === 'L') dates[r.m].push(d + (r.e && r.e !== 'P' && r.e === r.m ? '' : (r.e ? ' (M)' : '')));
+    if (r.e === 'A' || r.e === 'L') { if (!(r.m === r.e)) dates[r.e].push(d + (r.m ? ' (E)' : '')); }
+    cells += '<div onclick="saMvOpen(\'' + date + '\')" style="min-height:46px;cursor:pointer;border:' + (_SAMV.open === date ? '2px solid var(--pr)' : '.5px solid var(--br)') + ';border-radius:8px;padding:3px;background:' + (day === 'P' ? 'var(--card)' : c[1]) + '"><div style="font-size:11px;font-weight:700;color:' + (day === 'P' ? 'var(--tx)' : c[2]) + '">' + d + '</div><div style="display:flex;gap:2px;flex-wrap:wrap;margin-top:2px">' + chip(r.m, 'M') + chip(r.e, 'E') + '</div></div>';
+  }
+  cal.innerHTML = '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;max-width:520px">' + cells + '</div>';
+  var tot = cnt.P + cnt.A + cnt.L, pct = tot ? Math.round(cnt.P / tot * 100) : null;
+  var box = function(k, lbl){ var c = _SA_LBL[k], ds = dates[k]; return '<div style="background:' + c[1] + ';color:' + c[2] + ';border-radius:8px;padding:6px 10px;font-size:12px"><b>' + lbl + ': ' + cnt[k] + '</b>' + (ds && ds.length ? '<div style="font-size:11px;margin-top:2px">' + ds.join(', ') + '</div>' : '') + '</div>'; };
+  document.getElementById('sa-mv-sum').innerHTML = '<div style="font-size:11px;font-weight:700;color:var(--tx3);text-transform:uppercase;margin-bottom:4px">Summary — ' + escHtml(stu.name) + ' · ' + mEl.value + '</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px">' + box('P', '✅ Present') + box('A', '❌ Absent') + box('L', '⏰ Late')
+    + '<div style="background:var(--bg);border:.5px solid var(--br);border-radius:8px;padding:6px 10px;font-size:12px"><b>📊 Attendance: ' + (pct === null ? '—' : pct + '%') + '</b><div style="font-size:11px;color:var(--tx3)">' + notMarked + ' day(s) not marked</div></div></div>'
+    + '<div style="font-size:10px;color:var(--tx3);margin-top:4px">Counted per session (Morning / Evening). (M) = morning only, (E) = evening only. Future days and unmarked days are not counted.</div>';
+  if (_SAMV.open && _SAMV.open.slice(0, 7) === mEl.value) saMvOpen(_SAMV.open, true); else document.getElementById('sa-mv-detail').innerHTML = '';
+}
+function saMvOpen(date, keep) {
+  _SAMV.open = date;
+  var stu = students.find(function(x){ return x.id === document.getElementById('sa-mv-stu').value; }); if (!stu) return;
+  if (!keep) renderStudentMonthView();
+  var p = date.split('-'), r = _samvMonth(stu, +p[0], +p[1] - 1)[date] || {};
+  var row = function(lbl, v, b){ if (!v) return '<div style="display:flex;justify-content:space-between;padding:4px 0"><span style="font-size:12px;color:var(--tx2)">' + lbl + '</span><span style="font-size:12px;color:var(--tx3)">not marked</span></div>'; var c = _SA_LBL[v]; return '<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0"><span style="font-size:12px;color:var(--tx2)">' + lbl + (b ? ' <span style="color:var(--tx3)">(' + escHtml(b) + ')</span>' : '') + '</span><span style="font-size:12px;font-weight:700;background:' + c[1] + ';color:' + c[2] + ';border-radius:6px;padding:2px 8px">' + c[0] + '</span></div>'; };
+  document.getElementById('sa-mv-detail').innerHTML = '<div style="border:.5px solid var(--br);border-radius:10px;padding:8px 12px;background:var(--bg)"><div style="font-size:12px;font-weight:700;color:var(--tx);margin-bottom:2px">' + new Date(date + 'T00:00:00').toDateString() + ' — ' + escHtml(stu.name) + '</div>' + row('🌅 Morning', r.m, r.mb) + row('🌆 Evening', r.e, r.eb) + '</div>';
+}
+(function(){ var _sv = window.saveAttendance; if (typeof _sv === 'function') window.saveAttendance = function(){ var r = _sv.apply(this, arguments); setTimeout(function(){ try { renderStudentMonthView(); } catch(e) {} }, 400); return r; }; })();
 /* ── Staff monthly calendar view ── */
 var _SMV = { open: '' };
 var _SMV_LBL = { '': ['✅ Present','#dcfce7','#166534'], P: ['✅ Present','#dcfce7','#166534'], A: ['❌ Absent','#fee2e2','#991b1b'], L: ['⏰ Late','#fef9c3','#78350f'], CL: ['🌿 CL','#fef3c7','#92400e'], LOP: ['💸 LOP','#ede9fe','#5b21b6'], H: ['🏖 Holiday','#dbeafe','#1e40af'] };

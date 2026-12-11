@@ -12445,6 +12445,21 @@ function saveStaffAtt() {
 function _lopBaseDays(yr, mo) { return mo === 2 ? new Date(yr, 2, 0).getDate() : 30; }
 
 /* Manual LOP override: s.lopManual = { 'YYYY-MM': days }. When present for the month it REPLACES the auto-calculated LOP (absent + LOP + late conversion). */
+/* Half-day LOP: a staff who works Morning + Evening ("both") has 2 sessions per day, each = 0.5 day.
+   LOP / Absent in ONE session deducts 0.5 day (both sessions = 1 day). A single-session staff: that session = 1 day.
+   Old data saved only as a day-value (no session keys) still counts as a full day. */
+function _staffDayLopParts(s, dt) {
+  var ss = s.session || 'both', w = ss === 'both' ? { morning: .5, evening: .5 } : ss === 'morning' ? { morning: 1 } : { evening: 1 };
+  var lop = 0, abs = 0, any = false;
+  for (var k in w) {
+    var v = staffAtt[s.id + '|' + dt + '|' + k];
+    if (v) any = true;
+    if (v === 'LOP') lop += w[k]; else if (v === 'A') abs += w[k];
+  }
+  if (!any) { var l = staffAtt[s.id + '|' + dt]; if (l === 'LOP') lop = 1; else if (l === 'A') abs = 1; }
+  return { lop: lop, abs: abs };
+}
+function _staffDayLopFrac(s, dt) { var p = _staffDayLopParts(s, dt); return p.lop + p.abs; }
 function _lopManualFor(s, ym) {
   var m = s && s.lopManual ? s.lopManual[ym] : null;
   if (m === undefined || m === null || m === '') return null;
@@ -12456,7 +12471,7 @@ function _calcStaffPay(s, yr, mo, daysInMonth, latesToLeave) {
   for (var d=1; d<=daysInMonth; d++) {
     var dt = yr+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');
     var v  = staffAtt[s.id+'|'+dt] || '';
-    if (v==='LOP' || v==='A') lopDays++;   // Absent is deducted exactly like LOP
+    lopDays += _staffDayLopFrac(s, dt);   // Absent is deducted exactly like LOP; one session = 0.5 day
     if (v==='CL')  clDays++;
     if (v==='H')   hDays++;
     if (v==='L')   lateDays++;
@@ -12790,7 +12805,7 @@ function openSalaryPaidModal(staffId) {
   for (let d = 1; d <= daysInMonth; d++) {
     const dt = yr + '-' + String(mo).padStart(2,'0') + '-' + String(d).padStart(2,'0');
     const v = staffAtt[s.id + '|' + dt] || '';
-    if (v === 'LOP' || v === 'A') lopDays++;   // Absent is deducted exactly like LOP
+    lopDays += _staffDayLopFrac(s, dt);   // Absent is deducted exactly like LOP; one session = 0.5 day
     if (v === 'L')   lateDaysM++;
   }
   const lateAsLopM  = ltlM > 0 ? Math.floor(lateDaysM / ltlM) : 0;
@@ -13073,7 +13088,7 @@ function exportPayrollCSV() {
     for(let d=1;d<=daysInMonth;d++){
       const dt=`${yr}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
       const v=staffAtt[`${s.id}|${dt}`]||'';
-      if(v==='LOP'||v==='A') lop++;   // Absent deducted like LOP
+      lop += _staffDayLopFrac(s, dt);   // Absent deducted like LOP; one session = 0.5 day
       if(v==='A') absent++;
     }
     const base=getStaffBasePay(s);
@@ -13994,7 +14009,14 @@ function computeStaffMonthSummary(s, monthVal) {
     if (joinDate && dObj < joinDate) continue; // not yet joined
     countedDays++;
     const v = staffAtt[s.id+'|'+dt] || '';
-    if (v==='A') { absentDays++; dAbsent.push(d); }
+    const _pt = _staffDayLopParts(s, dt), _fr = _pt.lop + _pt.abs;
+    if (_fr > 0) {   // LOP / Absent in one or both sessions
+      const tag = _fr < 1 ? ' (' + (((s.session||'both')==='both' && staffAtt[s.id+'|'+dt+'|morning']) && (_pt.lop+_pt.abs===.5) && ['LOP','A'].includes(staffAtt[s.id+'|'+dt+'|morning']) ? 'M' : 'E') + ' only)' : '';
+      if (_pt.abs) { absentDays += _pt.abs; dAbsent.push(d + tag); }
+      if (_pt.lop) { lopDays += _pt.lop; dLOP.push(d + tag); }
+      if (_fr < 1) { presentDays += 1 - _fr; dPresent.push(d); }
+    }
+    else if (v==='A') { absentDays++; dAbsent.push(d); }
     else if (v==='L') { lateDays++; dLate.push(d); dPresent.push(d); }
     else if (v==='CL') { clDays++; dCL.push(d); }
     else if (v==='LOP') { lopDays++; dLOP.push(d); }
